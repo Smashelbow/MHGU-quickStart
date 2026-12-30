@@ -1,8 +1,9 @@
-# quickStart
+# MHGU-quickStart
 
-MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件：
+MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件 **quickStart**：
 **跳过全部原版启动展示，自动进入主菜单，在此期间用一张裁好的 MHGU 标题 logo 覆盖启动黑屏，并加速 Continue 读档。**
 
+- 项目名：**MHGU-quickStart**；mod / 安装文件夹名：**quickStart**
 - 目标游戏：MHGU **1.4.0**
 - 插件接口：Forge **2.0.0**
 - 平台：Android 版 MHGU Recomp **1.2.1**（实机验证环境）
@@ -32,7 +33,7 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Smashelbow/quickStart/releases/latest) 下载 `quickStart.zip`。
+1. 从 [Releases](https://github.com/Smashelbow/MHGU-quickStart/releases/latest) 下载 `quickStart.zip`。
 2. 通过 mod 管理器导入，或解压到游戏使用的 `mods` 目录。最终路径应为：
 
    ```text
@@ -227,7 +228,7 @@ Forge / Android 端口使用的 ImGui 1.92 源文件（`imgui.cpp`、`imgui_draw
 ## 文件结构
 
 ```text
-quickStart/
+MHGU-quickStart/
 ├─ README.md
 ├─ LICENSE
 ├─ .gitignore
@@ -273,7 +274,7 @@ Monster Hunter 名称、logo 及游戏素材版权归 Capcom 所有，不在 MIT
 
 ## English
 
-**quickStart** is a Forge 2.0.0 plugin for the Android MHGU Recomp
+**MHGU-quickStart** (plugin name: `quickStart`) is a Forge 2.0.0 plugin for the Android MHGU Recomp
 (Monster Hunter Generations Ultimate 1.4.0). It skips the startup health notice, opening
 movie and title-screen pause, automatically enters the Main Menu, draws a cropped
 640×360 MHGU title logo over the remaining startup black screen, and speeds up
