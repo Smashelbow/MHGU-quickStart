@@ -31,6 +31,11 @@ extern void forge_fs_closeFile(u32 handle);
 extern bool quick_splash_candidates_begin(void);
 extern bool quick_splash_candidate_next(char *path, u32 cap);
 extern void quick_splash_candidates_end(void);
+extern u32 quick_splash_content_hash(const u8 *data, u32 size);
+extern bool quick_splash_cache_load(u32 content_hash, u32 source_size,
+                                    int *out_w, int *out_h);
+extern bool quick_splash_cache_store(u32 content_hash, u32 source_size,
+                                     int width, int height, const char *path);
 
 /* ------------------------------------------------------------------ libc subset */
 void *memcpy(void *dst, const void *src, size_t n)
@@ -415,6 +420,7 @@ bool quick_load_external_splash(void)
         s64 file_size = 0;
         u8 *file_data;
         int w = 0, h = 0;
+        u32 content_hash;
 
         if (!forge_fs_openFile(path, 1u, &handle))
             continue;
@@ -438,8 +444,21 @@ bool quick_load_external_splash(void)
         }
         forge_fs_closeFile(handle);
 
+        /* Key the cached thumbnail by the bytes actually read, not by the
+         * file name.  The source still has to be read, but a hit avoids the
+         * much more expensive PNG/JPEG/WebP decode and 640x360 scaling. */
+        content_hash = quick_splash_content_hash(file_data, (u32)file_size);
+        if (quick_splash_cache_load(content_hash, (u32)file_size, &w, &h)) {
+            forge_log(1, "[quick-start] splash: thumbnail cache hit: %s (%dx%d; content %08x/%u bytes; no decode)",
+                      path, w, h, content_hash, (u32)file_size);
+            igMemFree(file_data);
+            quick_splash_candidates_end();
+            return true;
+        }
+
         if (qs_decode_and_cover(file_data, (u32)file_size, path, &w, &h)) {
             igMemFree(file_data);
+            (void)quick_splash_cache_store(content_hash, (u32)file_size, w, h, path);
             forge_log(1, "[quick-start] splash: external image loaded: %s (%dx%d -> 640x360 cover crop; no key input)",
                       path, w, h);
             quick_splash_candidates_end();

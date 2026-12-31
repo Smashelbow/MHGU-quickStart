@@ -80,7 +80,7 @@ def elf_to_nro(elf: bytes) -> bytes:
     writable_size = segments[-1][3]
     bss_size = page_aligned(writable_size) - locations[-1]
     struct.pack_into("<4sIII6III", image, 0x10, b"NRO0", 0, len(image), 0, *locations, bss_size, 0)
-    image[0x40:0x60] = b"MHGU.QuickStart.v30".ljust(32, b"\0")
+    image[0x40:0x60] = b"MHGU.QuickStart.v31".ljust(32, b"\0")
     return bytes(image)
 
 
@@ -174,7 +174,7 @@ def build() -> None:
         ]
 
     objects: list[Path] = []
-    for name in ["quick_start.c", "splash_source.c"]:
+    for name in ["quick_start.c", "splash_source.c", "splash_cache.c"]:
         obj = BUILD / (Path(name).stem + ".o")
         compile_file(kind, tool, main_flags, SOURCE / name, obj)
         objects.append(obj)

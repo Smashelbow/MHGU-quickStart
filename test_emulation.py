@@ -125,6 +125,8 @@ ALLOC_BASE = 0x71000000
 ALLOC_SIZE = 0x200000
 EXTIMAGE_BASE = 0x72000000
 EXTIMAGE_SIZE = 0x20000
+SPLASH_CACHE_PATH = "sdmc:/quickstart_splash_cache_v2.bin"
+SPLASH_CACHE_BYTES = 640 * 360 * 4
 
 # Tiny 2x2 test images. PNG/lossless WebP are RGBA quadrants
 # (red, green, blue, yellow alpha 128); JPEG is solid red.
@@ -180,6 +182,11 @@ STUB_FS_UNMOUNT = STUB_BASE + 0x0D00
 STUB_FS_OPEN_DIR = STUB_BASE + 0x2500
 STUB_FS_READ_DIR = STUB_BASE + 0x2600
 STUB_FS_CLOSE_DIR = STUB_BASE + 0x2700
+STUB_FS_MOUNT_SD = STUB_BASE + 0x2800
+STUB_FS_CREATE = STUB_BASE + 0x2820
+STUB_FS_OPEN_SD = STUB_BASE + 0x2840
+STUB_FS_WRITE = STUB_BASE + 0x2860
+STUB_FS_CLOSE_SD = STUB_BASE + 0x2880
 STUB_SAVE_UI_ORIG = STUB_BASE + 0x0E00
 NVN_STUB_BASE = STUB_BASE + 0x3000
 NVN_GETPROC = NVN_STUB_BASE + 0x00
@@ -619,6 +626,13 @@ class Machine:
         m.mem_write(STUB_FS_OPEN_DIR, asm("mov r0, #1\nbx lr", STUB_FS_OPEN_DIR))
         m.mem_write(STUB_FS_READ_DIR, asm("mov r0, #1\nbx lr", STUB_FS_READ_DIR))
         m.mem_write(STUB_FS_CLOSE_DIR, asm("mov r0, #0\nbx lr", STUB_FS_CLOSE_DIR))
+        # Default private-thumbnail-cache stubs fail safely.  External-image
+        # tests install Python hooks that emulate an sdmc cache file.
+        m.mem_write(STUB_FS_MOUNT_SD, asm("mov r0, #0\nbx lr", STUB_FS_MOUNT_SD))
+        m.mem_write(STUB_FS_CREATE, asm("mov r0, #1\nbx lr", STUB_FS_CREATE))
+        m.mem_write(STUB_FS_OPEN_SD, asm("mov r0, #1\nbx lr", STUB_FS_OPEN_SD))
+        m.mem_write(STUB_FS_WRITE, asm("mov r0, #1\nbx lr", STUB_FS_WRITE))
+        m.mem_write(STUB_FS_CLOSE_SD, asm("mov r0, #0\nbx lr", STUB_FS_CLOSE_SD))
 
         # Forge requires a save mount around any savedata:/ access. Record both
         # calls so tests can check that every probe pairs them and that a failed
@@ -1255,6 +1269,11 @@ class Machine:
             "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci": STUB_FS_OPEN_DIR,
             "_ZN2nn2fs13ReadDirectoryEPxPNS0_14DirectoryEntryENS0_15DirectoryHandleEx": STUB_FS_READ_DIR,
             "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE": STUB_FS_CLOSE_DIR,
+            "_ZN2nn2fs11MountSdCardEPKc": STUB_FS_MOUNT_SD,
+            "_ZN2nn2fs10CreateFileEPKcx": STUB_FS_CREATE,
+            "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci": STUB_FS_OPEN_SD,
+            "_ZN2nn2fs9WriteFileENS0_10FileHandleExPKvjRKNS0_11WriteOptionE": STUB_FS_WRITE,
+            "_ZN2nn2fs9CloseFileENS0_10FileHandleE": STUB_FS_CLOSE_SD,
             "forge_fs_mountSaveData": STUB_FS_MOUNT,
             "forge_fs_unmountSaveData": STUB_FS_UNMOUNT,
             "forge_graphics_registerTexture": STUB_GFX_REG,
@@ -2542,9 +2561,17 @@ def test_external_splash():
                         if name == "igMemAlloc")
 
     def nvn_init_with_image(image, accept_index=1, register_success=True,
-                            file_names=("splash.png",), directory_open_ok=True):
+                            file_names=("splash.png",), directory_open_ok=True,
+                            cache=None):
         m = Machine()
         sym = m.sym
+        if cache is None:
+            cache = {}
+        cache.setdefault("data", None)
+        cache.setdefault("writes", 0)
+        cache.setdefault("pixel_writes", 0)
+        cache.setdefault("pixel_reads", 0)
+        cache.setdefault("calls", [])
         if not register_success:
             m.write32(RECORD + REC_REG_SUCCESS, 0)
         # The default test allocator always returns the same address. stb and
@@ -2611,6 +2638,95 @@ def test_external_splash():
                 uc.reg_write(UC_ARM_REG_R0, 0)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
+        def cache_io_hook(uc, address, size, user):
+            def cstr(ptr, cap=128):
+                return bytes(uc.mem_read(ptr, cap)).split(b"\0", 1)[0].decode("latin1")
+
+            if address == STUB_FS_MOUNT_SD:
+                cache["calls"].append(("mount", cstr(uc.reg_read(UC_ARM_REG_R0))))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_CREATE:
+                path = cstr(uc.reg_read(UC_ARM_REG_R0))
+                total = uc.reg_read(UC_ARM_REG_R2) | (uc.reg_read(UC_ARM_REG_R3) << 32)
+                cache["calls"].append(("create", path, total))
+                if path == SPLASH_CACHE_PATH and total > 0:
+                    cache["data"] = bytearray(total)
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_OPEN_SD:
+                out_handle = uc.reg_read(UC_ARM_REG_R0)
+                path = cstr(uc.reg_read(UC_ARM_REG_R1))
+                mode = uc.reg_read(UC_ARM_REG_R2)
+                cache["calls"].append(("sdk_open", path, mode))
+                if path == SPLASH_CACHE_PATH and mode == 2 and cache["data"] is not None:
+                    uc.mem_write(out_handle, struct.pack("<I", 0x5C))
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 2)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_WRITE:
+                sp = uc.reg_read(UC_ARM_REG_SP)
+                buf, count = struct.unpack("<II", uc.mem_read(sp, 8))
+                offset = uc.reg_read(UC_ARM_REG_R2) | (uc.reg_read(UC_ARM_REG_R3) << 32)
+                cache["calls"].append(("sdk_write", offset, count))
+                data = cache["data"]
+                if (uc.reg_read(UC_ARM_REG_R0) == 0x5C and data is not None and
+                        offset + count <= len(data)):
+                    data[offset:offset + count] = bytes(uc.mem_read(buf, count))
+                    cache["writes"] += 1
+                    if count == SPLASH_CACHE_BYTES:
+                        cache["pixel_writes"] += 1
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_CLOSE_SD:
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_OPEN:
+                path = cstr(uc.reg_read(UC_ARM_REG_R0))
+                if path.startswith("sdmc:"):
+                    cache["calls"].append(("forge_open", path))
+                    if path == SPLASH_CACHE_PATH and cache["data"] is not None:
+                        uc.mem_write(uc.reg_read(UC_ARM_REG_R2), struct.pack("<I", 0x5C))
+                        uc.reg_write(UC_ARM_REG_R0, 1)
+                    else:
+                        uc.reg_write(UC_ARM_REG_R0, 0)
+                    uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                    return
+            if address == STUB_FS_SIZE and uc.reg_read(UC_ARM_REG_R0) == 0x5C:
+                data = cache["data"]
+                if data is not None:
+                    uc.mem_write(uc.reg_read(UC_ARM_REG_R1), struct.pack("<q", len(data)))
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_READ and uc.reg_read(UC_ARM_REG_R0) == 0x5C:
+                sp = uc.reg_read(UC_ARM_REG_SP)
+                buf, count = struct.unpack("<II", uc.mem_read(sp, 8))
+                offset = uc.reg_read(UC_ARM_REG_R2) | (uc.reg_read(UC_ARM_REG_R3) << 32)
+                data = cache["data"]
+                cache["calls"].append(("forge_read", offset, count))
+                if data is not None and offset + count <= len(data):
+                    uc.mem_write(buf, bytes(data[offset:offset + count]))
+                    if count == SPLASH_CACHE_BYTES:
+                        cache["pixel_reads"] += 1
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+
         table = {name: NVN_FN_BASE + 0x10 * i for i, name in enumerate(names)}
         calls = []
         for addr in [NVN_GETPROC] + list(table.values()):
@@ -2642,7 +2758,12 @@ def test_external_splash():
         m.mu.hook_add(UC_HOOK_CODE, hook, begin=NVN_GETPROC, end=NVN_FN_BASE + 0x200)
         m.mu.hook_add(UC_HOOK_CODE, dir_hook, begin=STUB_FS_OPEN_DIR,
                       end=STUB_FS_CLOSE_DIR)
+        m.mu.hook_add(UC_HOOK_CODE, cache_io_hook, begin=STUB_FS_OPEN,
+                      end=STUB_FS_CLOSE)
+        m.mu.hook_add(UC_HOOK_CODE, cache_io_hook, begin=STUB_FS_MOUNT_SD,
+                      end=STUB_FS_CLOSE_SD)
         m.directory_calls = directory_calls
+        m.splash_cache = cache
         # Covering the 640x360 canvas (230,400 bilinear pixels) is far more
         # interpreted instructions than the normal lifecycle tests.
         m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000,
@@ -2739,6 +2860,51 @@ def test_external_splash():
     check(bytes(m.mu.mem_read(carrier, 640 * 360 * 4)) ==
           bytes(m.mu.mem_read(ext, 640 * 360 * 4)),
           "ImGui carrier copies the externally decoded 640x360 RGBA image")
+
+    # Persistent thumbnail cache: keyed by the original file's content
+    # (FNV-1a 32 + source size), never by its name.  A hit still reads and
+    # hashes the source but must not decode it or rewrite the cache.
+    cache = {}
+    m, _ = nvn_init_with_image(TEST_PNG, file_names=("photo",), cache=cache)
+    check(cache["data"] is not None and len(cache["data"]) == 28 + SPLASH_CACHE_BYTES and
+          cache["pixel_writes"] == 1,
+          "cache: first successful decode stores header and 640x360 thumbnail")
+    check(m.read32(RECORD + REC_SAVE_OPENS) == 0 and
+          m.read32(RECORD + REC_SAVE_MOUNTS) == 0,
+          "cache: thumbnail store uses app-private sdmc, never savedata")
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    cached_pixels = bytes(m.mu.mem_read(ext, SPLASH_CACHE_BYTES))
+    check(tuple(cached_pixels[:4]) == (255, 0, 0, 255),
+          "cache: stored thumbnail contains the decoded image pixels")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_PNG, file_names=("photo",), cache=cache)
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    check(cache["pixel_reads"] == 1 and cache["writes"] == cache_writes and
+          bytes(m.mu.mem_read(ext, SPLASH_CACHE_BYTES)) == cached_pixels,
+          "cache: unchanged content hits without decoding or rewriting")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_PNG, file_names=("renamed-photo",), cache=cache)
+    check(cache["pixel_reads"] == 1 and cache["writes"] == cache_writes,
+          "cache: same content under a different filename still hits")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_JPG, file_names=("photo",), cache=cache)
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    center = tuple(m.mu.mem_read(ext + (180 * 640 + 320) * 4, 4))
+    check(cache["pixel_reads"] == 0 and cache["writes"] > cache_writes and
+          center[3] == 255 and center[0] >= 250 and center[1] <= 5 and center[2] <= 5,
+          "cache: same filename with changed content misses, decodes and rewrites")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_JPG, file_names=("another-name",), cache=cache)
+    check(cache["pixel_reads"] == 1 and cache["writes"] == cache_writes,
+          "cache: refreshed content hits under a different filename")
 
 
 def main():

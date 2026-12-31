@@ -5,10 +5,11 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 v1.25 把单存档自动读档从“模拟按 A”改成直接操作游戏自己的 Character Select UI 状态机；
 v1.26 起支持外部启动图；v1.28 把图片集中到 mod 内专用的 `romfs/splash` 文件夹，
 文件名任意，按目录枚举顺序取第一张可用图片；v1.29 修正非 16:9 屏幕上的拉伸问题，
-最终按设备视口的实际宽高比居中裁切铺满。
+最终按设备视口的实际宽高比居中裁切铺满；v1.30 增加按原图内容指纹校验的持久缩略图
+缓存，第二次启动同一张图不用再解码。
 
 - 项目名：**MHGU-quickStart**；mod / 安装文件夹名：**quickStart**
-- 当前版本：**v1.29**（module id `MHGU.QuickStart.v30`）
+- 当前版本：**v1.30**（module id `MHGU.QuickStart.v31`）
 - 目标游戏：MHGU **1.4.0**（Android 版 MHGU Recomp **1.2.1** 实机环境）
 - 插件接口：Forge **2.0.0**
 - 本仓库不包含游戏本体、ROM 或密钥，需自备正版游戏。
@@ -17,17 +18,17 @@ v1.26 起支持外部启动图；v1.28 把图片集中到 mod 内专用的 `romf
 
 > 非官方粉丝作品，与 Capcom 没有任何关联。Monster Hunter 名称、logo 及游戏素材版权归 Capcom 所有。
 
-## v1.29 功能
+## v1.30 功能
 
 | 功能 | 行为 |
 |---|---|
 | 跳过启动展示 | CAPCOM 标志与健康提示自动送走；标题画面 `0x10` 用内层分支 hook 直接进主菜单，不注入 Confirm；开场 CG 保留，玩家可按 A 跳过 |
-| 启动覆盖图 | 默认在启动黑屏期间用 Forge 覆盖层绘制内置 640×360 RGBA 的蓝底 MHGU logo；v1.29 从 mod 的 `romfs/splash/` 里按目录顺序取第一张可解码图片，再按实际屏幕宽高比居中裁切铺满（不拉伸） |
+| 启动覆盖图 | 默认在启动黑屏期间用 Forge 覆盖层绘制内置 640×360 RGBA 的蓝底 MHGU logo；v1.30 从 mod 的 `romfs/splash/` 里按目录顺序取第一张可用图片，按原图内容指纹复用持久缩略图缓存，再按实际屏幕宽高比居中裁切铺满（不拉伸） |
 | 零按键自动读档 | 仅当存档头部显示 **恰好 1 个角色槽** 时启用：自动 Continue、自动选中唯一槽位；Character Select 的确认分支由内层 hook 强制进入，随后直接给消息窗口写入“是”的结果，不再向输入掩码注入 A，也没有 20 帧一次、最多 12 次的按键脉冲 |
 | 无角色/多角色安全 | 0 个角色：留在主菜单自己选 New Game；多个角色：自动进入 Continue，但存档槽选择完全留给玩家；两种情况都不自动确认 |
 | Continue 读档加速 | 跳过摆 pose、288 帧计时、读档过渡淡入淡出和音频淡出等待，之后仍由游戏完成真正的角色/场景读取 |
 
-## v1.29 新增：专用 splash 文件夹，任意文件名，按屏幕比例裁切
+## v1.30 新增：内容指纹缩略图缓存（沿用 v1.29 的专用文件夹和屏幕比例裁切）
 
 不需要桌面工具、不需要转 raw、不需要重新编译。在 mod 里使用专用的 `romfs/splash`
 文件夹（没有就新建），把图片直接放在里面：
@@ -44,6 +45,20 @@ Forge 2.0.0 会把 mod 的 `romfs` 层叠到游戏 RomFS 上；插件启动时�
 
 - **支持格式**：PNG、JPEG、WebP（有损/无损均可）。PNG/JPEG 用 `stb_image`，
   WebP 用 libwebp 1.3.2 的 decoder-only 源码。
+- **内容指纹缩略图缓存**：首次成功解码后，把内容指纹（FNV-1a 32 位 + 原文件字节数）、
+  原图宽高和 640×360 RGBA 缩略图写入应用私有缓存
+  `sdmc:/quickstart_splash_cache_v2.bin`。之后启动仍读取并计算当前原图的内容指纹，
+  但指纹和大小相同就直接复用缩略图，不再进行 PNG/JPEG/WebP 解码、缩放或内部裁切；
+  显示时的屏幕比例 UV 裁切照常执行。指纹计算针对**裁切前的原图文件字节**，不是
+  缩略图像素，因此外部裁切、压缩或重新保存后的新文件会失效并重新处理。
+- **缓存匹配不比较文件名**：改名但内容相同仍命中；同名但内容换了会因指纹不同而
+  重新解码并覆盖缓存。缓存只有一个条目。缓存缺失、损坏或写入失败时自动回退到
+  正常同步解码，不会阻断启动；原始图片不会被修改。缓存不是游戏存档，位于插件
+  应用私有目录，不写入 `savedata:/`。
+- **实测速度**（2027-01-01，平板 TB322FC，v1.30）：1280×720 图缓存命中从扫描目录
+  到读取缓存 **0.011 秒**（首次解码约 0.94 秒）；3040×1904、4,190,286 字节的原始
+  PNG 命中 **0.128 秒**（首次同步解码约 7.4 秒）。首次使用某张图仍需要解码，
+  第二次启动起才命中缓存。
 - **只读专用文件夹**：只列举 `app:/splash/`（即 mod 的 `romfs/splash/`）；
   旧版放在 `romfs` 根目录的 `splash.*`、`overlay.*` 不再读取，也不递归子目录。
   没有该文件夹时回退内嵌默认 logo。
@@ -58,12 +73,14 @@ Forge 2.0.0 会把 mod 的 `romfs` 层叠到游戏 RomFS 上；插件启动时�
 - **限制**：文件大小 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素 ≤ 16,000,000。
   读不到、尺寸超限或解码失败时记录原因并尝试下一张；全部失败则回退内嵌默认 logo，
   不会阻断启动。
-- **只读**：不改 NRO、不写存档、不改游戏资源。删掉图片后恢复内嵌默认 logo。
+- **只读游戏内容**：不改 NRO、不写游戏存档、不改游戏资源；只额外写插件自己的
+  应用私有缩略图缓存。删掉图片后恢复内嵌默认 logo。
 - **重新启动**：启动图只在启动阶段读取一次，换图后需要完全退出并重开游戏。
 - **EXIF**：当前不处理 JPEG 的 EXIF 方向标记；手机照片方向不对时请先在相册中
   旋转并另存。
-- **速度**：解码在启动时同步进行；分辨率越高，启动等待越久。建议优先使用
-  1280×720 或 1920×1080。
+- **速度**：首次解码在启动时同步进行，分辨率越高等待越久；命中缓存后只读原图
+  计算指纹并读 640×360 缩略图。若想连首次等待也缩短，建议优先使用 1280×720 或
+  1920×1080，而不是原生 3040×1904 截图。
 - **旧工具**：之前的“换覆盖图”桌面工具只支持到 v1.25（module v25/v26）；
   本版不需要它。图片直接放进 `romfs/splash/` 即可。
 
@@ -75,20 +92,31 @@ ImGui 载体纹理回退；直接 NVN 注册路径也在离线测试中验证，
 
 - 外部 PNG/JPEG/WebP 解码器和缩放代码用软浮点、无 SIMD 构建；最终 ELF 经
   Capstone 扫描为 **0 条 VFP/NEON 指令**（Forge 用解释器执行插件代码）。
-- NRO 共导入 **24 个**符号：原来的 21 个 Forge 符号，加 3 个游戏 SDK
-  `nn::fs::OpenDirectory/ReadDirectory/CloseDirectory`（后 3 个不是 Forge HLE
-  函数，由 Forge 从已加载的 sdk NSO 解析）。
+- NRO 共导入 **29 个**符号：原来的 21 个 Forge 符号，加 3 个游戏 SDK
+  `nn::fs::OpenDirectory/ReadDirectory/CloseDirectory` 目录函数，再加 5 个
+  `nn::fs::MountSdCard/CreateFile/OpenFile/WriteFile/CloseFile` 应用私有缓存
+  读写函数（后 8 个不是 Forge HLE 函数，由 Forge 从已加载的 sdk NSO 解析）。
 - 视口比例修正只使用整数指令：读取 `igGetMainViewport` 的原始 IEEE-754 尺寸，
   计算中心裁切的 UV 后传给 `ImDrawList_AddImage`；目标矩形仍是整个视口。
   v1.29 由此修正了 v1.28 在非 16:9 屏幕上整张纹理被拉伸的问题。
 - 外部图解码到插件 BSS 的 640×360 RGBA 缓冲（921,600 字节），成功后才复用为
   NVN 纹理或 ImGui 载体纹理的来源。默认内嵌图仍完整保留。
+- 缓存文件固定 921,628 字节：28 字节头（magic/version/原图宽高/FNV-1a 32 位指纹/
+  原文件大小）+ 921,600 字节 640×360 RGBA。读取缓存使用 Forge `sdmc:` fs，写入
+  使用游戏 SDK 的私有 SD 卡文件接口并显式 Flush；所有代码仍为整数/无 SIMD。
 
 启动成功日志：
 
 ```text
 [quick-start] splash: app:/splash: 1 entries
 [quick-start] splash: external image loaded: app:/splash/my-picture.png (1280x720 -> 640x360 cover crop; no key input)
+```
+
+已经命中缓存时：
+
+```text
+[quick-start] splash: app:/splash: 1 entries
+[quick-start] splash: thumbnail cache hit: app:/splash/my-picture.png (1280x720; content 0123abcd/123456 bytes; no decode)
 ```
 
 没有图片或图片不可用时：
@@ -195,7 +223,7 @@ auto-load single save: answering Character Select prompt YES directly (helper=01
 需要 Python 3.10+ 和 ARM 交叉编译工具链。
 
 - 首选 [Zig](https://ziglang.org/) **0.17.1**：把 `zig` 放进 `PATH`，或设置环境变量 `ZIG` 指向 `zig.exe`。
-- `build.py` 保留了 `arm-none-eabi-gcc` 分支（`ARM_CC` 或 `PATH`），但 v1.29 只用 Zig 验证过。
+- `build.py` 保留了 `arm-none-eabi-gcc` 分支（`ARM_CC` 或 `PATH`），但 v1.30 只用 Zig 验证过。
 
 ```powershell
 # 1. 生成 NRO（同时生成 build/quick_start.elf）
@@ -209,7 +237,7 @@ python test_emulation.py
 - 在仓库根目录运行时，`build.py` 写入 `romfs/nativeNX/plugins/quick_start.nro`；
   在开发工作区运行时写入 `mods/quickStart/romfs/nativeNX/plugins/quick_start.nro`。
 - `test_emulation.py` 需要先运行 `build.py` 生成 `build/quick_start.elf`。
-- 当前代码为 **326/326** 项检查通过；共 **7 个函数入口 hook + 3 个内层分支 hook = 10 个 hook**。
+- 当前代码为 **333/333** 项检查通过；共 **7 个函数入口 hook + 3 个内层分支 hook = 10 个 hook**。
 - 测试覆盖：启动跳过、开场 CG 保留、标题/主菜单程序化分支、存档探测与单/多/零角色路由、
   Character Select 的新内层 detour、直接写消息窗口 YES 的全流程、v1.24 脉冲兜底、
   Continue 读档加速、淡入淡出完成回调、覆盖层直接注册与旧 Forge 回退路径。
@@ -221,8 +249,13 @@ python test_emulation.py
 - v1.29 新增视口测试：3040×1904（比 16:9 窄）和 2560×1080（比 16:9 宽）时，
   `AddImage` 的目标矩形仍覆盖整个视口，但 UV 从纹理中心裁切；断言最终可见区域
   宽高比等于视口宽高比。
-- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.29 已用平板验证
-  3040×1904 屏幕上按屏幕比例居中裁切显示，画面不拉伸，且仍能加载用户的图片。
+- v1.30 新增缓存测试：首次解码写入缓存头与 640×360 缩略图；内容与文件名不变时
+  第二次启动读取缓存像素且不重新解码、不重写；改名但内容相同仍命中；同名但内容
+  换成另一张图时重新解码并覆盖缓存；缓存写入使用应用私有 `sdmc:`，不触碰
+  `savedata:/`。
+- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.30 已用平板验证
+  3040×1904 屏幕按比例显示、不拉伸，并实测内容缓存命中：1280×720 图 0.011 秒，
+  原 3040×1904/4.19 MB 图 0.128 秒，均不再进行图像解码。
 
 `tests/imgui_carrier_test.cpp` 是额外的桌面 ImGui 1.92 验证程序，用来确认
 “额外注册的字体图集纹理”会进入 `dd->Textures`、绘制命令能通过 `_TexData->TexID`
@@ -231,18 +264,18 @@ ImGui 1.92 源文件（不随本仓库分发）；这个测试不属于 NRO 构�
 
 ## 当前版本文件
 
-- NRO：**1,105,920** 字节（含内置 640×360 RGBA 启动图片 921,600 字节，以及
-  PNG/JPEG/WebP 解码器和 921,600 字节外部图工作缓冲）
-  - SHA-256：`d9c32326e32a08789d2fa7095821db463932acd659ff155bb1a8694fe80fa0a9`
-  - module id：`MHGU.QuickStart.v30`
-  - 导入 24 个符号：21 个 Forge 2.0.0 符号 + 3 个游戏 SDK `nn::fs` 目录函数；
-    无 VFP/NEON 指令。
-- `quickStart.zip`：**742,602** 字节
-  - SHA-256：`910f57a80e02ad08ff72683592303fb3f450895fd1a31c51e77633059e6f9193`
+- NRO：**1,114,112** 字节（含内置 640×360 RGBA 启动图片 921,600 字节、
+  PNG/JPEG/WebP 解码器、921,600 字节外部图工作缓冲和内容指纹缓存支持）
+  - SHA-256：`bf1ccab9393962eacf1157fa0f614056ca6ce39bd79170c86f9bf290d7a3f261`
+  - module id：`MHGU.QuickStart.v31`
+  - 导入 29 个符号：21 个 Forge 2.0.0 符号 + 3 个游戏 SDK `nn::fs` 目录函数 +
+    5 个 `nn::fs` 应用私有缓存读写函数；无 VFP/NEON 指令。
+- `quickStart.zip`：**745,113** 字节
+  - SHA-256：`29d356568de59fca0717b6be366c6f15a9d7335be620f2843b219f32e3a3c0cf`
   - 内容：`quickStart/说明.txt`、`quickStart/romfs/nativeNX/plugins/quick_start.nro`、
     `quickStart/romfs/splash/`（空目录）
-- `说明.txt`：**62,775** 字节
-  - SHA-256：`e2bf83cad726eee2856ca30e33e49ec17206bec78349b0c034e8c5876682eb16`
+- `说明.txt`：**67,118** 字节
+  - SHA-256：`219c7813b397299730f1d472ae3d52f8a43764b5cef8aa80e40c54caba888cc0`
 - 外部图是可选文件，不包含在上面的 zip 中；NRO 本身仍带有内嵌默认 logo。
 
 ## 文件结构
@@ -264,8 +297,9 @@ MHGU-quickStart/
 │  └─ imgui_carrier_test.cpp        ImGui 1.92 载体纹理桌面验证（可选）
 ├─ src/
 │  ├─ quick_start.c                 插件源码
-│  ├─ image_decode.c                外部图读取、PNG/JPEG/WebP 解码与铺满裁切
+│  ├─ image_decode.c                外部图读取、内容指纹、缓存查询、解码与铺满裁切
 │  ├─ splash_source.c               专用 app:/splash 目录枚举
+│  ├─ splash_cache.c                内容指纹持久缩略图缓存（应用私有 sdmc 文件）
 │  ├─ title_skip.S                  内层分支 detour
 │  ├─ splash_image.S                用 .incbin 嵌入默认启动图
 │  ├─ nro_start.S                   NRO 入口 / MOD0 头
@@ -297,7 +331,15 @@ MHGU-quickStart/
   不拉伸，可见图像宽高比与屏幕一致。
   目录缺失、全部不可用或超限时回退内嵌 logo；当前不应用 JPEG EXIF 旋转。
   超限数值：文件 ≤32 MiB、宽高 ≤8192、总像素 ≤16,000,000。
-- 首次启动仍可能看到图片就绪前的原始黑屏（Forge 第一次 present / 回退纹理创建前）。
+- 缩略图缓存位于应用私有 `sdmc:/quickstart_splash_cache_v2.bin`（本机实际路径在
+  `Android/data/com.mhgu.recomp/files/MHGURecomp/save/sdcard/` 下），**不是游戏存档**，
+  不写 `savedata:/`。缓存键是裁切前原图文件的 FNV-1a 32 位内容指纹 + 原文件字节数，
+  不使用文件名作为键；改名但内容相同仍命中，同名换图或外部裁切/压缩后会失效重解。
+  每次启动仍需读取原图计算指纹，命中后直接读取 640×360 缩略图，不再解码；首次使用
+  某张图、缓存缺失、损坏或不可写时仍走原来的同步解码/裁切流程，最多只是等待较久，
+  不会阻断启动。实测 3040×1904/4.19 MB 原图命中约 0.128 秒，首次解码约 7.4 秒。
+- 首次使用某张图片或缓存不可用时，仍可能看到图片就绪前的原始黑屏（Forge 第一次
+  present / 回退纹理创建前）。
 - 联机：只跳过本地玩家的启动与读档过渡，不修改远程玩家；缩短读档等待是否会影响联机同步未测试。
 - 插件不修改存档、任务规则、奖励、HP 规则或猫车次数。
 
@@ -335,6 +377,18 @@ screen with no bars and no stretching. Limits: file ≤ 32 MiB, width/height ≤
 ≤ 16,000,000. Missing folders, unreadable files or invalid images fall back to the embedded
 default logo. JPEG EXIF orientation is not applied.
 
-The NRO is built with Zig 0.17.1 and reproduced by `python build.py`. Offline tests: 326/326.
+v1.30 adds a persistent 640×360 thumbnail cache keyed by the **content of the original file**,
+not its filename: a fast FNV-1a 32-bit fingerprint plus source byte size, computed before any
+decode or crop. On a later launch the plugin still reads and fingerprints the selected source
+file; a match loads the cached RGBA thumbnail with no image decoding, scaling, or internal crop
+(viewport-aspect UV cropping at draw time still applies). Renaming a file with unchanged content
+still hits; replacing content under the same name, or externally cropping/re-saving the image,
+invalidates the cache. Only one entry is kept. It lives in app-private
+`sdmc:/quickstart_splash_cache_v2.bin`, never in `savedata:/`, and is not a game save. A missing,
+corrupt, or unwritable cache falls back to normal decoding without blocking startup. Measured on
+the tablet: a 1280×720 hit took 0.011 s (first decode 0.94 s); the original 3040×1904, 4.19 MB
+PNG hit took 0.128 s (first decode about 7.4 s).
+
+The NRO is built with Zig 0.17.1 and reproduced by `python build.py`. Offline tests: 333/333.
 The embedded and custom splash artwork remain the property of their respective owners;
 Monster Hunter assets remain the property of Capcom.
