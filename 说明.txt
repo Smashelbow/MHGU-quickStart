@@ -1,57 +1,14 @@
-快速启动与秒读档（quickStart）v1.27（Forge 菜单内浏览 mod 图片）
+快速启动与秒读档（quickStart）v1.26（romfs 放图，插件自己解码任意比例 PNG/JPG/WebP）
 ==================================================================================
 
 适用：MHGU Recomp 1.2.1（Android） / Forge 2.0.0 / 游戏 main v1.4.0
 插件文件：romfs\nativeNX\plugins\quick_start.nro
 插件显示名：Quick Start (Skip Boot & Fast Save Load)
-module id：MHGU.QuickStart.v28
+module id：MHGU.QuickStart.v27
 项目主页：https://github.com/Smashelbow/MHGU-quickStart
 
-本版变更（v1.27：Forge 菜单内置图片浏览器）
-----------------------------------------
-- 现在可以在游戏里选图，不用自己记文件名或路径。在游戏内按 Android 返回键或点齿轮
-  打开 Settings，依次进入 Mods & Cheats -> Forge menu (plugins) -> Plugin UI，
-  找到新增的 `Startup splash image (quickStart)` 区域。
-- 点击 `Browse images in mod romfs...` 会打开插件自己的图片浏览器。它从 `app:/`
-  开始（游戏 RomFS 与所有已启用 mod 的 `romfs` 合并后的视图），只列出文件夹和
-  扩展名为 `.png`、`.jpg`、`.jpeg`、`.webp` 的文件，大小写不敏感。
-  点 `[dir] ...` 进入文件夹，`Up one folder` 返回上级，`Refresh` 重新扫描，
-  `Close` 收起浏览器。每个文件夹最多显示前 256 项；Forge 窗口放不下时，需要用手指
-  拖动滚动。
-- 图片仍需先放进 mod 的 `romfs` 子目录，例如：
-
-    mods\quickStart\romfs\pictures\my_splash.png
-
-  浏览器看到的是上述 `app:/` 合并视图。Forge 2.0.0 没有向插件提供 Android 原生
-  文件/相册选择器，因此不能在插件里直接打开手机相册或浏览 SD 卡任意文件夹；请先用
-  手机文件管理器或 USB 把图片放进 mod 的 `romfs`。
-- 点 `[img] ...` 后路径立即保存，**下一次完全退出并重开游戏**时生效；当前这次
-  启动不会中途换图。选过图后，同一区域会显示所选路径和
-  `Use automatic splash / built-in logo` 按钮；点它可清除选择，恢复 v1.26 的自动规则。
-- 加载优先级：保存的图片路径优先。该图片能打开、读取并解码时就用它；如果文件被
-  删除、无法读取、尺寸超限或解码失败，会记录原因并继续尝试 v1.26 的自动候选
-  （`splash.png` -> `splash.jpg` -> `splash.jpeg` -> `splash.webp` -> `splash`
-  -> `overlay.*`），全部失败才回退内嵌默认图。没有保存路径时仍完全按 v1.26 的
-  自动规则加载。
-- 选择保存在应用私有 SD 卡配置 `sdmc:/quickstart_splash.txt`，本机实际路径是
-  `/sdcard/Android/data/com.mhgu.recomp/files/MHGURecomp/save/sdcard/quickstart_splash.txt`。
-  这是插件的偏好文件，**不是游戏存档，不写入 `savedata:/`**，不会打开或修改游戏
-  存档内容。文件在第一次保存选择时由插件创建（1024 字节、以 NUL 结尾）；清除选择
-  会把首字节写成 0。它位于游戏应用数据目录，不在 mod 的 `romfs`，所以更新 NRO
-  或重装 mod 不会清掉已选图片。
-- 界面文字为英文，避免 Forge 字体缺少中文字形时无法显示。UI 通过游戏 SDK 的
-  `nn::fs`（`MountSdCard`、`CreateFile`、`OpenFile`、`WriteFile`、`CloseFile`、
-  `OpenDirectory`、`ReadDirectory`、`CloseDirectory`）读写目录与偏好文件；文件写入
-  带有 `WriteOption::Flush`，避免未刷新的文件句柄在关闭时触发 SDK 中止。
-- v1.27 的 ARM 离线模拟测试为 **311 项全部通过**：导出 `forge_onImGuiRender`，并
-  验证按钮桩返回 0 时菜单回调安全返回、不会打开未初始化的目录视图。目录枚举、
-  筛选、保存、重启加载由平板实机验证；最终构建（清理调试日志后）验证了已保存路径
-  的启动显示、清除选择和删图回退，导出与扫描仍为 34 个导入、0 条 VFP/NEON 指令。
-  选择保存与 Flush 修复使用相同逻辑的带日志构建实机验证：分别选择 `green.jpg`、
-  `blue.webp`、`red_green_blue.png`，并确认重启后显示对应图片、进程无 abort。
-
-v1.26 历史变更（本版继续包含：外部启动覆盖图）
----------------------------------------------
+本版变更（v1.26：外部启动覆盖图）
+--------------------------------
 - 不需要再使用桌面换图工具、转 raw 或重新编译 NRO。把任意比例的 PNG/JPG/WebP
   放进 mod 的 `romfs` 根目录，命名为 `splash.png`、`splash.jpg` 或 `splash.webp`，
   插件启动时自己读取、解码、等比缩放并显示。`.jpeg` 和无扩展名的 `splash` 也支持。
@@ -71,8 +28,7 @@ v1.26 历史变更（本版继续包含：外部启动覆盖图）
   文件格式按内容识别，不一定非要和扩展名一致。
 - PNG/JPEG 使用 stb_image，WebP 使用 libwebp 1.3.2 的 decoder-only 源码。
   解码器和缩放代码全部用软浮点、无 SIMD 编译；最终 ELF 经 Capstone 扫描为
-  **0 条 VFP/NEON 指令**；v1.26 当时导入 21 个 Forge 符号（v1.27 当前为 34 个，
-  见本说明顶部和构建信息）。
+  **0 条 VFP/NEON 指令**，导入的 Forge 符号仍为原来的 21 个。
 - 缩放规则：保持比例缩到 640×360 以内，居中放置；非 16:9 的部分用透明像素补边，
   不裁切、不拉伸。例如 2×2 方图会得到 360×360 的内容区，左右各 140 像素透明边。
 - 限制：文件大小 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素 ≤ 16,000,000。超过限制或
@@ -647,9 +603,8 @@ forge_onImGuiFreeRender 的绘制 ABI：
 - 启动提示到片头、片头内部以及片头到标题的过渡都没有渐变（瞬间切到目标色）；如果
   影片本身的画面内容带有渐变，那是视频内容，不是游戏的过渡效果。
 - 不改动存档内容，不改动任何 ARC / 贴图 / GUI 资源文件；mod 目录默认只有 NRO
-  与本说明。从 v1.26 起可以放一张自己的启动图（romfs\splash.*），v1.27 又可在
-  Forge 内从 mod romfs 选图；插件只读图片，不解包也不修改游戏资源；删掉图片或
-  点 `Use automatic splash / built-in logo` 即可恢复内嵌默认图。
+  与本说明。v1.26 起用户可以另外放一张自己的启动图（romfs\splash.*），插件只读、
+  不解包也不修改游戏资源；删掉这张图即恢复内嵌默认图。
 - 不向游戏内菜单、New Game 或后续手动 Continue 自动选择存档。仅在启动自动进入
   Continue 且恰好只有 1 个存档时，插件才会把唯一有效槽位设到 title+0x679，并在
   存档选择 UI 期间临时向 system+0x6BFC 注入 Confirm；多存档时不选槽、不注入确认。
@@ -667,7 +622,7 @@ forge_onImGuiFreeRender 的绘制 ABI：
 - 覆盖层图片在 Forge 的 ImGui 层绘制；若 Forge 菜单/覆盖层被其它 mod 禁用或崩溃，
   图片也不会出现。旧 Forge 上若启动早期贴图尚未准备好，会先显示深蓝底，准备好后
   再显示图片；进入 CG（0x0F）后立即停止覆盖。
-- 外部启动图的支持范围（v1.26 起，v1.27 同样适用）：文件 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素
+- v1.26 外部启动图的支持范围：文件 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素
   ≤ 16,000,000；保持比例、居中、透明补边；当前不应用 JPEG 的 EXIF 方向。
   读不到或解码失败时回退内嵌默认图，不会因图片问题阻断启动。
 - 若日志出现 “unexpected title update” / “unexpected fade function” /
@@ -680,11 +635,8 @@ forge_onImGuiFreeRender 的绘制 ABI：
 - 健康提示和开场影片是游戏原版内容；Monster Hunter 及相关素材版权归 Capcom 所有，
   本 mod 为非官方粉丝作品。
 
-自定义启动覆盖图（v1.26 起；v1.27 可在 Forge 内选图）
---------------------------------------------------
-- v1.27 起，图片可以放在 mod 的 `romfs` 任意子目录（例如 `romfs\pictures\`），
-  然后在 Forge 的 Plugin UI 里用新增的浏览器点选。选中的路径优先于本节的自动命名
-  规则；具体操作、保存位置和回退顺序见顶部“本版变更（v1.27）”。
+自定义启动覆盖图（v1.26 起，可选）
+----------------------------------
 - 不做任何桌面转换，直接把一张图片放进 mod 的 `romfs` 根目录（与 `nativeNX`
   同级），并命名为 `splash.png`、`splash.jpg`、`splash.jpeg` 或 `splash.webp`。
   例如：`mods\quickStart\romfs\splash.png`。无扩展名的 `splash` 也支持，插件按
@@ -697,8 +649,7 @@ forge_onImGuiFreeRender 的绘制 ABI：
   `splash.jpeg`、`splash.webp`、`splash`、`overlay.*` 的顺序取第一个可解码的。
 - 建议优先使用 1280×720 或 1920×1080；插件在启动时同步解码，分辨率越高启动
   多等一会儿。支持范围（≤32 MiB、宽高≤8192、总像素≤16,000,000）、EXIF 限制、
-  日志和实机验证记录见本说明顶部“v1.26 历史变更”；v1.27 的选择、保存和优先级
-  见顶部“本版变更（v1.27）”。
+  日志和实机验证记录见本说明顶部“本版变更（v1.26）”。
 
 安装 / 卸载
 -----------
@@ -709,12 +660,11 @@ forge_onImGuiFreeRender 的绘制 ABI：
 
 构建信息
 --------
-NRO 大小：1,114,112 字节（含内置 640x360 RGBA 启动图片 921,600 字节，
+NRO 大小：1,105,920 字节（含内置 640x360 RGBA 启动图片 921,600 字节，
 另含 PNG/JPEG/WebP 解码器和 921,600 字节外部图工作缓冲）
-NRO SHA-256：afc6b533cb6179f570f04782dde885ff5bbb3a2e78f0bd66faafcdb5ee6bc3e6
-module id：MHGU.QuickStart.v28
-导入（34 个）：
-  原有 21 个 Forge 2.0.0 符号：
+NRO SHA-256：ee047463e1054d213d4e0beb30b1d09bea632e2d26ecf40495e62ab5aea0724b
+module id：MHGU.QuickStart.v27
+导入（21 个，均来自本机 Forge 2.0.0）：
   forge_log、forge_graphics_registerTexture、igGetMainViewport、
   igGetForegroundDrawList_Nil、ImDrawList_AddRectFilled、ImDrawList_AddImage、
   ImFontAtlas_ImFontAtlas、ImFontAtlas_AddCustomRect、
@@ -722,12 +672,6 @@ module id：MHGU.QuickStart.v28
   igMemAlloc、igMemFree、forge_mem_getMainTextAddr、forge_hook_create、
   forge_fs_mountSaveData、forge_fs_openFile、forge_fs_getFileSize、forge_fs_readFile、
   forge_fs_closeFile、forge_fs_unmountSaveData
-  v1.27 新增 5 个 ImGui 控件接口：
-  igButton、igText、igTextDisabled、igTextWrapped、igSeparator
-  v1.27 新增 8 个游戏 SDK nn::fs 符号（不是 Forge HLE 函数，由 Forge 从已加载的
-  sdk NSO 解析）：
-  nn::fs::MountSdCard、CreateFile、OpenFile、WriteFile、CloseFile、
-  OpenDirectory、ReadDirectory、CloseDirectory
 源码、离线测试和说明源文件：GitHub 项目仓库（本机开发副本：.research\quick-start-src\）
 离线 ARM 模拟测试：311 项断言全部通过（7 个游戏函数 hook + 3 个内层分支 hook；
 0x06 CAPCOM 标志得到临时 Confirm 并由原版 handler 清理进入 0x07，玩家输入恢复；
@@ -767,9 +711,6 @@ RGBA 像素（含 alpha）正确、纯红 JPEG/有损 WebP 内容区居中且侧
 内嵌图并尝试全部 10 个候选，app:/ 打开不计入存档探测；直接 NVN 纹理存储指向
 外部 RGBA 缓冲；直接注册返回 0 时 ImGui 载体复制的 640×360 像素与外部解码缓冲
 完全相等。
-v1.27 最终检查：NRO 1,114,112 字节、module id `MHGU.QuickStart.v28`、
-34 个导入、0 条 VFP/NEON 指令，311 项测试全部通过。最终二进制与开发构建、
-发布仓库构建及 zip 内 NRO 的 SHA-256 一致（见上）。
 另做了桌面 ImGui 1.92 实验（imgui_carrier_test.cpp）：把同样用 AddCustomRect
 建立的图集纹理 640x360 覆盖为自有像素并注册后，确认它出现在 dd->Textures，
 绘制命令的 GetTexID() 能通过 _TexData->TexID 解析，连续多帧保留，退出销毁正常。

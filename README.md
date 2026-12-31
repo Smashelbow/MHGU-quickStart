@@ -4,11 +4,10 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 跳过启动展示、在启动黑屏上显示启动图、自动进入主菜单，并加速 Continue 读档。
 v1.25 把单存档自动读档从“模拟按 A”改成直接操作游戏自己的 Character Select UI 状态机；
 v1.26 起把任意比例的 PNG/JPG/WebP 放进 mod 的 `romfs` 根目录，插件自己读取、解码并显示，
-不再需要桌面工具、转 raw 或重新编译；v1.27 又在 Forge 菜单的 Plugin UI 里加入内置
-图片浏览器，可以从 mod romfs 里直接点选启动图，保存后下次启动生效。
+不再需要桌面工具、转 raw 或重新编译。
 
 - 项目名：**MHGU-quickStart**；mod / 安装文件夹名：**quickStart**
-- 当前版本：**v1.27**（module id `MHGU.QuickStart.v28`）
+- 当前版本：**v1.26**（module id `MHGU.QuickStart.v27`）
 - 目标游戏：MHGU **1.4.0**（Android 版 MHGU Recomp **1.2.1** 实机环境）
 - 插件接口：Forge **2.0.0**
 - 本仓库不包含游戏本体、ROM 或密钥，需自备正版游戏。
@@ -17,56 +16,17 @@ v1.26 起把任意比例的 PNG/JPG/WebP 放进 mod 的 `romfs` 根目录，插�
 
 > 非官方粉丝作品，与 Capcom 没有任何关联。Monster Hunter 名称、logo 及游戏素材版权归 Capcom 所有。
 
-## v1.27 功能
+## v1.26 功能
 
 | 功能 | 行为 |
 |---|---|
 | 跳过启动展示 | CAPCOM 标志与健康提示自动送走；标题画面 `0x10` 用内层分支 hook 直接进主菜单，不注入 Confirm；开场 CG 保留，玩家可按 A 跳过 |
-| 启动覆盖图 | 默认在启动黑屏期间用 Forge 覆盖层绘制内置 640×360 RGBA 的蓝底 MHGU logo；可放 `splash.*` 自动加载，也可在 v1.27 的 Forge Plugin UI 里从 mod romfs 点选一张，下次启动生效 |
+| 启动覆盖图 | 默认在启动黑屏期间用 Forge 覆盖层绘制内置 640×360 RGBA 的蓝底 MHGU logo；v1.26 可改成自己的图片，见下文 |
 | 零按键自动读档 | 仅当存档头部显示 **恰好 1 个角色槽** 时启用：自动 Continue、自动选中唯一槽位；Character Select 的确认分支由内层 hook 强制进入，随后直接给消息窗口写入“是”的结果，不再向输入掩码注入 A，也没有 20 帧一次、最多 12 次的按键脉冲 |
 | 无角色/多角色安全 | 0 个角色：留在主菜单自己选 New Game；多个角色：自动进入 Continue，但存档槽选择完全留给玩家；两种情况都不自动确认 |
 | Continue 读档加速 | 跳过摆 pose、288 帧计时、读档过渡淡入淡出和音频淡出等待，之后仍由游戏完成真正的角色/场景读取 |
 
-## v1.27 新增：在 Forge 菜单里选图
-
-游戏内按 Android 返回键或点齿轮进入 Settings，再依次打开
-**Mods & Cheats → Forge menu (plugins) → Plugin UI**，找到
-`Startup splash image (quickStart)` 区域：
-
-1. 点 `Browse images in mod romfs...` 打开插件内置浏览器。它从 `app:/` 开始
-   （游戏 RomFS 与所有已启用 mod 的 `romfs` 合并视图），只显示文件夹和
-   `.png` / `.jpg` / `.jpeg` / `.webp`，扩展名不区分大小写。
-2. 点 `[dir] ...` 进入文件夹；用 `Up one folder` 返回、`Refresh` 重新扫描、
-   `Close` 收起。每个文件夹最多显示前 256 项；Forge 窗口放不下时用手指拖动滚动。
-3. 点 `[img] ...` 立即保存路径，**完全退出并重开游戏**后生效。当前这次启动不会中途换图。
-4. 选过图后会显示所选路径与 `Use automatic splash / built-in logo`；点它清除偏好，
-   恢复 v1.26 的自动命名规则。
-
-**图片仍需先放进 mod 的 `romfs`**，例如 `mods/quickStart/romfs/pictures/my_splash.png`。
-Forge 2.0.0 没有把 Android 原生文件选择器/相册暴露给插件，所以浏览器不是手机相册，
-也不能浏览 SD 卡任意文件夹；请先用手机文件管理器或 USB 把图片放进 mod 的 `romfs`。
-
-**加载优先级**：保存的路径 → 自动候选 `splash.png` → `splash.jpg` → `splash.jpeg` →
-`splash.webp` → `splash` → `overlay.*` → 内嵌默认图。保存的图片能打开、读取并解码时
-就用它；被删除、读取失败、尺寸超限或解码失败时记录原因并继续自动候选。没有保存
-路径时完全沿用 v1.26 的自动规则。
-
-**偏好位置**：`sdmc:/quickstart_splash.txt`，本机 Android 实际路径为
-`/sdcard/Android/data/com.mhgu.recomp/files/MHGURecomp/save/sdcard/quickstart_splash.txt`。
-它是插件的偏好文件，**不是游戏存档，不写入 `savedata:/`**，不打开或修改游戏存档。
-第一次选图时由插件创建（1024 字节、NUL 结尾）；清除选择把首字节写为 0。它位于
-应用数据目录而不在 mod 的 `romfs`，所以更新 NRO 或重装 mod 不会清掉已选图片。
-
-界面使用英文，避免 Forge 字体缺少中文字形时无法显示。实现上新增了 5 个 ImGui
-控件导入，并通过游戏 SDK 的 8 个 `nn::fs` 符号枚举目录、读写偏好文件；文件写入
-设置了 `WriteOption::Flush`，避免未刷新的句柄在关闭时触发 SDK 中止。
-
-平板实机已验证：浏览器看到 `app:/` 下的 `pictures` 文件夹和 `green.jpg`、`blue.webp`、
-`red_green_blue.png`，进入/返回目录正常；分别选择三种图片，保存后重启显示对应启动图；
-清除选择后恢复自动模式；删除所有测试图片后重启回退内嵌默认 logo，进程无 abort。
-最终构建验证了已保存路径的启动显示、清除和删图回退；离线测试 311/311 通过。
-
-## v1.26 新增（历史）：把图片放进 `romfs` 就行
+## v1.26 新增：把图片放进 `romfs` 就行
 
 不需要桌面工具、不需要转 raw、不需要重新编译。把一张图片放进 mod 的 `romfs`
 根目录（和 `nativeNX` 文件夹同级）：
@@ -110,9 +70,7 @@ RomFS 上），自己解码并显示。
 
 - 外部 PNG/JPEG/WebP 解码器和缩放代码用软浮点、无 SIMD 构建；最终 ELF 经
   Capstone 扫描为 **0 条 VFP/NEON 指令**（Forge 用解释器执行插件代码）。
-- NRO 在 v1.26 的 21 个 Forge 符号基础上，v1.27 新增 5 个 ImGui 控件接口和
-  8 个游戏 SDK `nn::fs` 符号，共导入 **34 个**。后 8 个不是 Forge HLE 函数，
-  由 Forge 从已加载的 sdk NSO 解析。
+- NRO 仍只导入原来的 **21 个 Forge 符号**。
 - 外部图解码到插件 BSS 的 640×360 RGBA 缓冲（921,600 字节），成功后才复用为
   NVN 纹理或 ImGui 载体纹理的来源。默认内嵌图仍完整保留。
 
@@ -130,13 +88,6 @@ RomFS 上），自己解码并显示。
 
 失败原因可能是 `could not be decoded; using embedded image`，或
 `is WxH; max is ...; using embedded image`。图片不可用时自动继续使用内嵌 logo。
-v1.27 选择并保存后，启动时还会出现：
-
-```text
-[quick-start] splash: saved image preference: app:/pictures/red_green_blue.png
-```
-
-清除选择时会记录 `saved image preference set to (automatic)`。
 
 ## v1.25 历史：不再模拟按 A
 
@@ -183,9 +134,8 @@ auto-load single save: answering Character Select prompt YES directly (helper=01
    ```
 
 3. 可选：在 `mods/quickStart/romfs/` 根目录放一张 `splash.png`、`splash.jpg` 或
-   `splash.webp`，即可按自动规则替换默认启动图（不用改 NRO，也不用重新编译）。
-   注意是 `romfs` 根目录，不是 `quickStart` 根目录。也可以把图片放在 `romfs`
-   的任意子目录，启动游戏后在 Forge 的 Plugin UI 用 v1.27 的浏览器点选。
+   `splash.webp`，即可替换默认启动图（不用改 NRO，也不用重新编译）。注意是 `romfs`
+   根目录，不是 `quickStart` 根目录。
 4. **完全关闭并重新打开游戏**（只回到标题不算重启）。
 5. 使用多个 mod 时，确保 `mods/load_order.txt` 中包含 `quickStart`，或通过 mod 管理器启用。
 
@@ -233,7 +183,7 @@ auto-load single save: answering Character Select prompt YES directly (helper=01
 需要 Python 3.10+ 和 ARM 交叉编译工具链。
 
 - 首选 [Zig](https://ziglang.org/) **0.17.1**：把 `zig` 放进 `PATH`，或设置环境变量 `ZIG` 指向 `zig.exe`。
-- `build.py` 保留了 `arm-none-eabi-gcc` 分支（`ARM_CC` 或 `PATH`），但 v1.27 只用 Zig 验证过。
+- `build.py` 保留了 `arm-none-eabi-gcc` 分支（`ARM_CC` 或 `PATH`），但 v1.26 只用 Zig 验证过。
 
 ```powershell
 # 1. 生成 NRO（同时生成 build/quick_start.elf）
@@ -254,11 +204,8 @@ python test_emulation.py
 - v1.26 新增测试：外部 PNG、无损 WebP、有损 WebP、JPEG 的 `app:/` 读取、解码、640×360
   比例适配、透明补边、候选顺序、坏图回退、NVN 纹理存储指向外部缓冲、ImGui 载体复制
   外部缓冲，以及 `app:/` 打开不污染存档探测计数。
-- v1.27 新增测试：要求导出 `forge_onImGuiRender`，并在按钮桩返回 0 时调用一次菜单
-  回调，确认安全返回、不打开未初始化的目录视图。目录枚举、图片点选、偏好保存与
-  重启加载由平板实机验证。
-- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.26/v1.27 已用平板
-  分别验证 PNG、JPG、WebP 外部图及 v1.27 的 Forge 内选图。
+- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.26 已用平板分别验证
+  PNG、JPG、WebP 三种外部图。
 
 `tests/imgui_carrier_test.cpp` 是额外的桌面 ImGui 1.92 验证程序，用来确认
 “额外注册的字体图集纹理”会进入 `dd->Textures`、绘制命令能通过 `_TexData->TexID`
@@ -267,17 +214,16 @@ ImGui 1.92 源文件（不随本仓库分发）；这个测试不属于 NRO 构�
 
 ## 当前版本文件
 
-- NRO：**1,114,112** 字节（含内置 640×360 RGBA 启动图片 921,600 字节，以及
+- NRO：**1,105,920** 字节（含内置 640×360 RGBA 启动图片 921,600 字节，以及
   PNG/JPEG/WebP 解码器和 921,600 字节外部图工作缓冲）
-  - SHA-256：`afc6b533cb6179f570f04782dde885ff5bbb3a2e78f0bd66faafcdb5ee6bc3e6`
-  - module id：`MHGU.QuickStart.v28`
-  - 导入 34 个符号（21 个 Forge 2.0.0 + 5 个 ImGui 控件 + 8 个 SDK `nn::fs`）；
-    无 VFP/NEON 指令。
-- `quickStart.zip`：**743,882** 字节
-  - SHA-256：`aa348182d95343b4b2f698e791c2a73381e00f7433864c860ac35b44a1b5b5af`
+  - SHA-256：`ee047463e1054d213d4e0beb30b1d09bea632e2d26ecf40495e62ab5aea0724b`
+  - module id：`MHGU.QuickStart.v27`
+  - 导入 21 个 Forge 2.0.0 符号；无 VFP/NEON 指令。
+- `quickStart.zip`：**740,137** 字节
+  - SHA-256：`f547431d82041604d035551bcb2c4b0dc0163983cbd75d4f01196b42722a2c64`
   - 内容：`quickStart/说明.txt`、`quickStart/romfs/nativeNX/plugins/quick_start.nro`
-- `说明.txt`：**61,900** 字节
-  - SHA-256：`a0884ce4300a7bbcf1e01a3a2d7667e0fa3c2f2840ea9c14d37ce9c539b0dfec`
+- `说明.txt`：**57,068** 字节
+  - SHA-256：`9f0685e30a21b28654f159200d174ff2ab56ed558480b3a543fd45c137c196ca`
 - 外部图是可选文件，不包含在上面的 zip 中；NRO 本身仍带有内嵌默认 logo。
 
 ## 文件结构
@@ -300,8 +246,6 @@ MHGU-quickStart/
 ├─ src/
 │  ├─ quick_start.c                 插件源码
 │  ├─ image_decode.c                外部图读取、PNG/JPEG/WebP 解码与缩放
-│  ├─ splash_picker.c               v1.27 Forge 内目录浏览与选图
-│  ├─ splash_store.c                v1.27 偏好文件读写
 │  ├─ title_skip.S                  内层分支 detour
 │  ├─ splash_image.S                用 .incbin 嵌入默认启动图
 │  ├─ nro_start.S                   NRO 入口 / MOD0 头
@@ -326,10 +270,6 @@ MHGU-quickStart/
   较新环境做实机直接注册。
 - 外部图只在第一次 NVN present 时读取一次；读不到、超限或解码失败会回退内嵌 logo。
   当前不应用 JPEG EXIF 旋转。超限数值：文件 ≤32 MiB、宽高 ≤8192、总像素 ≤16,000,000。
-- v1.27 的浏览器只能浏览游戏 `app:/`（游戏 RomFS 与已启用 mod 的 `romfs` 合并视图），
-  不是 Android 相册/原生文件选择器，也不能浏览 SD 卡其它目录。每个文件夹最多显示
-  前 256 项；图片仍需先放进 mod 的 `romfs`。
-- v1.27 的偏好文件在应用私有 SD 卡目录，不使用游戏存档目录，不修改 `savedata:/`。
 - 首次启动仍可能看到图片就绪前的原始黑屏（Forge 第一次 present / 回退纹理创建前）。
 - 联机：只跳过本地玩家的启动与读档过渡，不修改远程玩家；缩短读档等待是否会影响联机同步未测试。
 - 插件不修改存档、任务规则、奖励、HP 规则或猫车次数。
@@ -361,21 +301,6 @@ decodes it with stb_image (PNG/JPEG) or libwebp 1.3.2 (WebP), fits it into 640×
 ratio with transparent padding, and displays it. No desktop tool or rebuild is needed. Limits: file
 ≤ 32 MiB, width/height ≤ 8192, total pixels ≤ 16,000,000. Unreadable or invalid images fall back to
 the embedded default logo. JPEG EXIF orientation is not applied.
-
-v1.27 adds an in-game image picker to Forge's **Plugin UI**. In
-`Settings -> Mods & Cheats -> Forge menu (plugins) -> Plugin UI`, use
-`Startup splash image (quickStart)` and `Browse images in mod romfs...` to browse
-`app:/` (the game's RomFS with enabled mods' `romfs` layered on top), then tap a
-PNG/JPEG/WebP file. The selected path is saved immediately and takes effect on the
-next full launch; `Use automatic splash / built-in logo` clears it. The saved
-choice is tried first, then the v1.26 automatic names, then the embedded logo.
-This is **not** Android's gallery/file picker: Forge 2.0.0 exposes no native picker,
-so images must first be placed in the mod's `romfs` (for example
-`mods/quickStart/romfs/pictures/my_splash.png`). The browser shows folders and
-PNG/JPEG/WebP files only, at most 256 entries per folder, and the Forge window may
-need finger-drag scrolling. The preference lives at `sdmc:/quickstart_splash.txt`
-(the app's private SD-card area), not in `savedata:/`, and does not touch game save
-files. The UI text is English to avoid missing Chinese glyphs.
 
 The NRO is built with Zig 0.17.1 and reproduced by `python build.py`. Offline tests: 311/311.
 The embedded and custom splash artwork remain the property of their respective owners;

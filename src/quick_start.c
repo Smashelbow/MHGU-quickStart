@@ -131,7 +131,6 @@ typedef struct {
 extern u32 forge_mem_getMainTextAddr(void);
 extern Hook forge_hook_create(void *target, void *detour, void **original);
 extern void forge_log(int level, const char *fmt, ...);
-extern void quick_splash_picker_ui(void);
 extern u64 forge_graphics_registerTexture(const void *texture, const void *view);
 extern int forge_fs_openFile(const char *path, u32 mode, u32 *out_handle);
 extern int forge_fs_getFileSize(u32 handle, s64 *out_size);
@@ -1475,12 +1474,6 @@ EXPORT void forge_onImGuiFreeRender(void)
                             0u, 0u, wbits, hbits,
                             0u, 0u, 0x3F800000u, 0x3F800000u, 0xFFFFFFFFu);
     }
-}
-
-EXPORT void forge_onImGuiRender(void)
-{
-    /* Forge calls this for each plugin under its "Plugin UI" section. */
-    quick_splash_picker_ui();
 }
 
 /* ------------------------------------------------------------------ Forge entry points */
