@@ -2,6 +2,10 @@
 
 Works both in the workspace (.research/quick-start-src -> mods/quickStart) and
 in a standalone checkout (project root -> ./romfs/nativeNX/plugins/).
+
+quickStart only contains the boot skip and save-load fast path.  The old
+startup-overlay image, image decoders, and thumbnail cache were removed in
+v1.31.
 """
 import os
 from pathlib import Path
@@ -13,35 +17,11 @@ import sys
 PROJECT = Path(__file__).resolve().parent
 SOURCE = PROJECT / "src"
 BUILD = PROJECT / "build"
-THIRD_PARTY = PROJECT / "third_party"
-WEBP = THIRD_PARTY / "libwebp-1.3.2"
-FREESTANDING_INCLUDE = SOURCE / "freestanding_include"
 if (PROJECT / "romfs").is_dir():
     OUTPUT = PROJECT / "romfs" / "nativeNX" / "plugins" / "quick_start.nro"
 else:
     MOD_DIR = PROJECT.parent.parent / "mods" / "quickStart"
     OUTPUT = MOD_DIR / "romfs" / "nativeNX" / "plugins" / "quick_start.nro"
-
-# libwebp decoder-only sources (the encoder and SIMD implementations are not
-# built). random_utils.c is omitted: image_decode.c supplies an integer-only
-# VP8InitRandom, because the stock one does floating-point math and plugin code
-# is executed by Forge's interpreter.
-WEBP_SOURCES = [
-    *[WEBP / "src" / "dec" / name for name in [
-        "alpha_dec.c", "buffer_dec.c", "frame_dec.c", "idec_dec.c", "io_dec.c",
-        "quant_dec.c", "tree_dec.c", "vp8_dec.c", "vp8l_dec.c", "webp_dec.c",
-    ]],
-    *[WEBP / "src" / "dsp" / name for name in [
-        "alpha_processing.c", "cpu.c", "dec.c", "dec_clip_tables.c", "filters.c",
-        "lossless.c", "rescaler.c", "upsampling.c", "yuv.c",
-    ]],
-    *[WEBP / "src" / "utils" / name for name in [
-        "bit_reader_utils.c", "color_cache_utils.c", "filters_utils.c",
-        "huffman_utils.c", "quant_levels_dec_utils.c", "rescaler_utils.c",
-        "thread_utils.c", "utils.c",
-    ]],
-]
-DECODER_SOURCES = [SOURCE / "image_decode.c", *WEBP_SOURCES]
 
 
 def page_aligned(length: int) -> int:
@@ -80,7 +60,7 @@ def elf_to_nro(elf: bytes) -> bytes:
     writable_size = segments[-1][3]
     bss_size = page_aligned(writable_size) - locations[-1]
     struct.pack_into("<4sIII6III", image, 0x10, b"NRO0", 0, len(image), 0, *locations, bss_size, 0)
-    image[0x40:0x60] = b"MHGU.QuickStart.v31".ljust(32, b"\0")
+    image[0x40:0x60] = b"MHGU.QuickStart.v32".ljust(32, b"\0")
     return bytes(image)
 
 
@@ -128,18 +108,6 @@ def build() -> None:
             "-Wall", "-Wextra", "-Werror",
         ]
         asm_flags = [*target, "-g0"]
-        # Decoder code runs in Forge's interpreter: soft-float + no SIMD keeps
-        # every instruction in the integer subset.
-        decoder_flags = [
-            *target, "-mfloat-abi=soft",
-            "-std=c11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin",
-            "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
-            "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-            "-fvisibility=hidden", "-mtp=soft", "-g0", "-ffunction-sections", "-fdata-sections",
-            "-DNDEBUG", "-w",
-            "-I", str(FREESTANDING_INCLUDE), "-I", str(THIRD_PARTY),
-            "-I", str(WEBP), "-I", str(WEBP / "src"),
-        ]
         linker = [
             tool, "ld.lld", "-m", "armelf", "-T", str(SOURCE / "nro.ld"),
             "-shared", "--gc-sections", "--hash-style=both",
@@ -156,16 +124,6 @@ def build() -> None:
             "-Wall", "-Wextra", "-Werror",
         ]
         asm_flags = ["-mcpu=cortex-a57", "-marm", "-g0"]
-        decoder_flags = [
-            "-mcpu=cortex-a57", "-marm", "-mfloat-abi=soft",
-            "-std=c11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin",
-            "-fno-tree-vectorize", "-fno-tree-slp-vectorize", "-fno-stack-protector",
-            "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-            "-fvisibility=hidden", "-g0", "-ffunction-sections", "-fdata-sections",
-            "-DNDEBUG", "-w",
-            "-I", str(FREESTANDING_INCLUDE), "-I", str(THIRD_PARTY),
-            "-I", str(WEBP), "-I", str(WEBP / "src"),
-        ]
         linker = [
             tool, "-nostdlib", "-shared",
             "-Wl,-T," + str(SOURCE / "nro.ld"), "-Wl,--hash-style=both",
@@ -174,18 +132,12 @@ def build() -> None:
         ]
 
     objects: list[Path] = []
-    for name in ["quick_start.c", "splash_source.c", "splash_cache.c"]:
-        obj = BUILD / (Path(name).stem + ".o")
-        compile_file(kind, tool, main_flags, SOURCE / name, obj)
-        objects.append(obj)
-    for name in ["nro_start.S", "splash_image.S", "title_skip.S"]:
+    obj = BUILD / "quick_start.o"
+    compile_file(kind, tool, main_flags, SOURCE / "quick_start.c", obj)
+    objects.append(obj)
+    for name in ["nro_start.S", "title_skip.S"]:
         obj = BUILD / (Path(name).stem + ".o")
         compile_file(kind, tool, asm_flags, SOURCE / name, obj)
-        objects.append(obj)
-
-    for source in DECODER_SOURCES:
-        obj = BUILD / ("dec_" + source.stem + ".o")
-        compile_file(kind, tool, decoder_flags, source, obj)
         objects.append(obj)
 
     subprocess.run([*linker, *[str(obj) for obj in objects], "-o", str(elf)],
