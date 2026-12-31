@@ -2,7 +2,7 @@
  * quick_start.c - MHGU 1.4.0 Forge plugin
  *
  * Startup (v1.18: auto-skip CAPCOM logo + health notice, preserve the CG,
- *                 skip the title screen programmatically):
+ *                 skip the title screen programmatically, logo on pre-CG black):
  *   The title sequence object's update is main+0x67B544 (runtime 0x87B544).
  *   Its state lives at title+4; the low byte is the outer state and bits 8-15
  *   are the helper's sub-state:
@@ -66,6 +66,40 @@
  *   Every injected bit is restored immediately after the update. The boot skip
  *   switches itself off as soon as state 0x11 is reached.
  *
+ * Startup splash overlay (v1.33: only while "Skip opening movie" is ON):
+ *   When the option is OFF, forge_onNvnInit and forge_onImGuiFreeRender return
+ *   before any image scan, cache access, decode, NVN query, texture upload or
+ *   draw. When ON, the plugin draws the selected startup image (or its built-in
+ *   fallback) as a full-screen image in Forge's ImGui overlay from the first
+ *   available render until the title machine enters state 0x0F. It is hidden
+ *   during the CG and never returns during the title screen or Main Menu.
+ *   It works as follows:
+ *     - forge_onNvnInit (Forge 2.0) receives nvnDeviceGetProcAddress, the
+ *       NVNdevice and queue. The plugin asks NVN for the memory-pool and
+ *       texture builder functions, creates a linear RGBA8 texture whose
+ *       storage is the embedded 640x360 RGBA logo (in the plugin's own data
+ *       segment; no game ARC/file is touched), and gets an ImTextureID from
+ *       forge_graphics_registerTexture.
+ *     - Some Android Forge 2.0.0 builds have forge_graphics_registerTexture
+ *       as a stub that always returns 0 ("this port's overlay can't show an
+ *       NVN texture yet"). For those builds v1.9 falls back to registering an
+ *       ImGui 1.92 font-atlas carrier texture, using the cimgui atlas /
+ *       ImTextureData entry points Forge already exports. The image is copied
+ *       into memory from igMemAlloc (Forge's guest malloc, the same allocator
+ *       ImGui frees texture pixels with at shutdown), then the carrier
+ *       texture is pointed at it. The carrier is only created after the direct
+ *       NVN registration has failed; builds with working registration never
+ *       touch it.
+ *     - forge_onImGuiFreeRender draws that texture full-screen while boot skip
+ *       is armed and the title state is below the CG state (or the title object
+ *       has not been created yet). It stops before the CG starts and never
+ *       shows again after the CG (no title/Main-Menu linger). The full-screen
+ *       fallback
+ *       rectangle uses ImGui's ABGR color order: 0xFF5A1F0A is the opaque RGB
+ *       color #0A1F5A.
+ *   Nothing is drawn after the CG begins. No game texture/ARC/asset file is
+ *   modified.
+ *
  * Save loading (v1.1/v1.2):
  *   Choosing Continue enters title state 0x13. While that save-load flow is
  *   active, the title timer at title+0x68 is cleared before each update and
@@ -103,6 +137,7 @@ typedef struct {
 extern u32 forge_mem_getMainTextAddr(void);
 extern Hook forge_hook_create(void *target, void *detour, void **original);
 extern void forge_log(int level, const char *fmt, ...);
+extern u64 forge_graphics_registerTexture(const void *texture, const void *view);
 extern int forge_fs_openFile(const char *path, u32 mode, u32 *out_handle);
 extern int forge_fs_getFileSize(u32 handle, s64 *out_size);
 extern int forge_fs_readFile(u32 handle, s64 offset, void *buffer, u32 size);
@@ -111,6 +146,35 @@ extern bool forge_fs_mountSaveData(void);
 extern void forge_fs_unmountSaveData(void);
 extern bool quick_skip_opening_get(void);
 extern void quick_skip_opening_menu(void);
+
+/* cimgui 1.92 APIs used only by the fallback texture carrier. Forge's older
+ * Android build has no working forge_graphics_registerTexture, but it does
+ * export these font-atlas / ImTextureData thunks. The atlas is a private
+ * carrier (no fonts), registered so the backend uploads its texture. */
+extern void *ImFontAtlas_ImFontAtlas(void);
+extern int ImFontAtlas_AddCustomRect(void *atlas, int width, int height, void *out_r);
+extern void igRegisterFontAtlas(void *atlas);
+extern void ImTextureData_DestroyPixels(void *texdata);
+extern void ImTextureData_SetStatus(void *texdata, int status);
+/* Forge routes igMemAlloc/igMemFree to the game's malloc/free, the same
+ * allocator ImGui uses for texture pixels. */
+extern void *igMemAlloc(u32 size);
+extern void igMemFree(void *ptr);
+
+/* Forge's cimgui bridge (softfp: floats and struct words are read from the
+ * base AAPCS core registers / stack; these flattened signatures match the
+ * bridge's argument layout exactly). */
+extern void *igGetMainViewport(void);
+extern void *igGetForegroundDrawList_Nil(void);
+/* Float parameters are passed in core registers (softfp) as raw IEEE-754 bit
+ * patterns; declaring them as u32 keeps this plugin completely integer/NEON-
+ * free and makes the exact register/stack ABI explicit. */
+extern void ImDrawList_AddRectFilled(void *list, u32 x0, u32 y0, u32 x1, u32 y1,
+                                     u32 col, u32 rounding, u32 flags);
+extern void ImDrawList_AddImage(void *list, u32 skip, u32 tex_data, u32 tex_pad,
+                                u32 tex_id_lo, u32 tex_id_hi,
+                                u32 x0, u32 y0, u32 x1, u32 y1,
+                                u32 u0, u32 v0, u32 u1, u32 v1, u32 col);
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -261,6 +325,16 @@ extern void quick_skip_opening_menu(void);
 #define LOAD_GRACE_FRAMES 1200u /* after title stops / reaches its done state */
 #define LOAD_MAX_FRAMES 3600u   /* absolute cap after Continue is opened */
 
+/* Embedded splash image (generated from the cropped MHGU logo). It covers
+ * the black startup screen before the opening CG. */
+#define SPLASH_WIDTH 640u
+#define SPLASH_HEIGHT 360u
+extern const u8 splash_image_pixels[];
+extern u8 quick_external_splash_pixels[];
+extern bool quick_load_external_splash(void);
+static const u8 *splash_pixels = splash_image_pixels;
+static bool splash_external_tried;
+
 /* Referenced by the naked interior-branch detour in title_skip.S. */
 volatile u32 title_force_confirm_path;
 u32 title_branch_confirm_target;
@@ -358,6 +432,30 @@ static bool logged_charselect_force;
 static bool logged_charselect_answer;
 static bool logged_charselect_fallback;
 
+/* NVN/ImGui splash overlay state. */
+static u64 splash_pool_handle;
+static u64 splash_tex_handle;
+static u64 splash_texture_id;
+static u8 splash_pool_builder[0x20] __attribute__((aligned(8)));
+static u8 splash_tex_builder[0x60] __attribute__((aligned(8)));
+static bool splash_attempted;
+static bool splash_logged;
+static u32 splash_carrier_texdata;
+static bool splash_carrier_attempted;
+
+/* Guest-layout offsets of ImFontAtlas / ImTextureData in Forge's cimgui 1.92
+ * mirror (see runtime/forge_imgui_thunks.inc). */
+#define IMG_ATLAS_TEXDATA 48u
+#define IMG_TEXTURE_STATUS 4u
+#define IMG_TEXTURE_WIDTH 28u
+#define IMG_TEXTURE_HEIGHT 32u
+#define IMG_TEXTURE_BYTES_PER_PIXEL 36u
+#define IMG_TEXTURE_PIXELS 40u
+#define IMG_TEXTURE_USED_RECT 44u
+#define IMG_TEXTURE_UPDATE_RECT 52u
+#define IMG_TEXTURE_USE_COLORS 78u
+#define IMG_TEXTURE_WANT_CREATE 2
+
 static volatile u32 *addr32(u32 address)
 {
     return (volatile u32 *)(uintptr_t)address;
@@ -402,6 +500,23 @@ static u32 system_object(void)
         return 0;
     system = read32(main_text + SYSTEM_POINTER_SLOT);
     return pointer_ok(system) ? system : 0;
+}
+
+/* The splash overlay covers the black startup/loading screen before the
+ * opening CG. It is visible from the first available render until the title
+ * state reaches the CG helper (state 0x0F), and never during the CG, title
+ * screen, or Main Menu. Before the title object exists there is only the
+ * startup/loading screen, so it is covered as well. */
+static bool boot_before_cg(void)
+{
+    u32 outer;
+
+    if (!boot_skip)
+        return false;
+    if (!pointer_ok(g_title_object))
+        return true;
+    outer = read32(g_title_object + TITLE_STATE_OFFSET) & 0xFFu;
+    return outer < STATE_CG;
 }
 
 /* Temporarily OR Confirm into the game's action mask. Returns the system
@@ -1156,6 +1271,333 @@ static u32 sound_fade_wait_detour(u32 sound)
     return orig_sound_fade_wait(sound);
 }
 
+/* ------------------------------------------------------------------ splash overlay */
+
+typedef u32 (*NvnGetProc)(u32 device, const char *name);
+typedef u32 (*NvnFn1)(u32 a0);
+typedef u32 (*NvnFn2)(u32 a0, u32 a1);
+typedef u32 (*NvnFn3)(u32 a0, u32 a1, u32 a2);
+
+static void splash_create_texture(u32 get_proc_addr, u32 device)
+{
+    u32
+        f_pool_set_device, f_pool_set_defaults, f_pool_set_storage, f_pool_init,
+        f_tex_set_device, f_tex_defaults, f_tex_set_flags, f_tex_set_target,
+        f_tex_set_size2d, f_tex_set_levels, f_tex_set_format, f_tex_set_samples,
+        f_tex_set_stride, f_tex_set_storage, f_tex_init;
+
+    splash_attempted = true;
+    if (!splash_external_tried) {
+        splash_external_tried = true;
+        if (quick_load_external_splash())
+            splash_pixels = quick_external_splash_pixels;
+    }
+    if (!get_proc_addr || !device) {
+        forge_log(2, "[quick-start] splash: no NVN getProcAddress/device; overlay picture disabled");
+        return;
+    }
+    NvnGetProc get = (NvnGetProc)(uintptr_t)get_proc_addr;
+    f_pool_set_device = get(device, "nvnMemoryPoolBuilderSetDevice");
+    f_pool_set_defaults = get(device, "nvnMemoryPoolBuilderSetDefaults");
+    f_pool_set_storage = get(device, "nvnMemoryPoolBuilderSetStorage");
+    f_pool_init = get(device, "nvnMemoryPoolInitialize");
+    f_tex_set_device = get(device, "nvnTextureBuilderSetDevice");
+    f_tex_defaults = get(device, "nvnTextureBuilderSetDefaults");
+    f_tex_set_flags = get(device, "nvnTextureBuilderSetFlags");
+    f_tex_set_target = get(device, "nvnTextureBuilderSetTarget");
+    f_tex_set_size2d = get(device, "nvnTextureBuilderSetSize2D");
+    f_tex_set_levels = get(device, "nvnTextureBuilderSetLevels");
+    f_tex_set_format = get(device, "nvnTextureBuilderSetFormat");
+    f_tex_set_samples = get(device, "nvnTextureBuilderSetSamples");
+    f_tex_set_stride = get(device, "nvnTextureBuilderSetStride");
+    f_tex_set_storage = get(device, "nvnTextureBuilderSetStorage");
+    f_tex_init = get(device, "nvnTextureInitialize");
+
+    if (!f_pool_set_device || !f_pool_set_defaults || !f_pool_set_storage || !f_pool_init ||
+        !f_tex_set_device || !f_tex_defaults || !f_tex_set_flags || !f_tex_set_target ||
+        !f_tex_set_size2d || !f_tex_set_levels || !f_tex_set_format || !f_tex_set_samples ||
+        !f_tex_set_stride || !f_tex_set_storage || !f_tex_init) {
+        forge_log(2, "[quick-start] splash: NVN texture functions unavailable; overlay picture disabled");
+        return;
+    }
+
+    u32 pool_builder = (u32)(uintptr_t)splash_pool_builder;
+    u32 tex_builder = (u32)(uintptr_t)splash_tex_builder;
+    u32 pixels = (u32)(uintptr_t)splash_pixels;
+    u32 bytes = SPLASH_WIDTH * SPLASH_HEIGHT * 4u;
+
+    ((NvnFn1)f_pool_set_defaults)(pool_builder);
+    ((NvnFn2)f_pool_set_device)(pool_builder, device);
+    ((NvnFn3)f_pool_set_storage)(pool_builder, pixels, bytes);
+    ((NvnFn2)f_pool_init)((u32)(uintptr_t)&splash_pool_handle, pool_builder);
+    if (!splash_pool_handle) {
+        forge_log(2, "[quick-start] splash: nvnMemoryPoolInitialize failed");
+        return;
+    }
+
+    ((NvnFn1)f_tex_defaults)(tex_builder);
+    ((NvnFn2)f_tex_set_device)(tex_builder, device);
+    ((NvnFn2)f_tex_set_flags)(tex_builder, 0x10u); /* linear, dynamic upload */
+    ((NvnFn2)f_tex_set_target)(tex_builder, 1u);   /* NVN_TEXTURE_TARGET_2D */
+    ((NvnFn3)f_tex_set_size2d)(tex_builder, SPLASH_WIDTH, SPLASH_HEIGHT);
+    ((NvnFn2)f_tex_set_levels)(tex_builder, 1u);
+    ((NvnFn2)f_tex_set_format)(tex_builder, 0x25u); /* NVN_FORMAT_RGBA8 */
+    ((NvnFn2)f_tex_set_samples)(tex_builder, 1u);
+    ((NvnFn2)f_tex_set_stride)(tex_builder, SPLASH_WIDTH * 4u);
+    ((NvnFn3)f_tex_set_storage)(tex_builder, (u32)(uintptr_t)&splash_pool_handle, 0u);
+    if (!((NvnFn2)f_tex_init)((u32)(uintptr_t)&splash_tex_handle, tex_builder) ||
+        !splash_tex_handle) {
+        forge_log(2, "[quick-start] splash: nvnTextureInitialize failed");
+        return;
+    }
+
+    splash_texture_id = forge_graphics_registerTexture((const void *)(uintptr_t)&splash_tex_handle, 0);
+    if (splash_texture_id) {
+        forge_log(1, "[quick-start] splash: overlay texture registered (%ux%u, RGBA8, id=%08x%08x)",
+                  SPLASH_WIDTH, SPLASH_HEIGHT,
+                  (u32)(splash_texture_id >> 32), (u32)splash_texture_id);
+    } else {
+        forge_log(2, "[quick-start] splash: forge_graphics_registerTexture failed");
+    }
+}
+
+/* Older Android Forge 2.0.0 builds return 0 from
+ * forge_graphics_registerTexture. They still expose the ImGui 1.92 texture
+ * APIs, though, so a private font atlas can carry the picture:
+ *   - create an ImFontAtlas with one custom rectangle (this makes the atlas
+ *     build a texture and put its ImTextureData in TexList),
+ *   - replace that texture's pixel pointer/dimensions with the embedded image,
+ *   - register the atlas; ImGui then includes the texture in its platform
+ *     texture list and the Vulkan backend uploads it.
+ * The read-back catches builds whose cimgui mirror no longer lets a plugin
+ * write Pixels/Width/Height. Those builds are the ones with a working direct
+ * registerTexture, so the fallback is never needed there. */
+static void splash_carrier_try(void)
+{
+    void *atlas;
+    u8 *pixels;
+    u32 texdata;
+    u32 bytes = SPLASH_WIDTH * SPLASH_HEIGHT * 4u;
+    u32 i, words = bytes / 4u;
+    const u32 *src;
+    u32 *dst;
+    int rect_id;
+
+    splash_carrier_attempted = true;
+    atlas = ImFontAtlas_ImFontAtlas();
+    if (!atlas) {
+        forge_log(2, "[quick-start] splash: ImFontAtlas_ImFontAtlas failed; overlay picture disabled");
+        return;
+    }
+    rect_id = ImFontAtlas_AddCustomRect(atlas, 1, 1, 0);
+    if (rect_id < 0) {
+        forge_log(2, "[quick-start] splash: ImFontAtlas_AddCustomRect failed; overlay picture disabled");
+        return;
+    }
+    texdata = read32((u32)(uintptr_t)atlas + IMG_ATLAS_TEXDATA);
+    if (!texdata) {
+        forge_log(2, "[quick-start] splash: carrier atlas has no texture data; overlay picture disabled");
+        return;
+    }
+
+    /* The texture's pixel buffer must come from ImGui's allocator: at
+     * shutdown ImGui frees every texture's Pixels with it. A pointer into the
+     * plugin's own .data would be an invalid free. */
+    pixels = (u8 *)igMemAlloc(bytes);
+    if (!pixels) {
+        forge_log(2, "[quick-start] splash: igMemAlloc(%u) failed; overlay picture disabled", bytes);
+        return;
+    }
+    src = (const u32 *)(const void *)splash_pixels;
+    dst = (u32 *)(void *)pixels;
+    for (i = 0; i < words; ++i)
+        dst[i] = src[i];
+
+    ImTextureData_DestroyPixels((void *)(uintptr_t)texdata);
+    write32(texdata + IMG_TEXTURE_WIDTH, SPLASH_WIDTH);
+    write32(texdata + IMG_TEXTURE_HEIGHT, SPLASH_HEIGHT);
+    write32(texdata + IMG_TEXTURE_BYTES_PER_PIXEL, 4u);
+    write32(texdata + IMG_TEXTURE_PIXELS, (u32)(uintptr_t)pixels);
+    write32(texdata + IMG_TEXTURE_USED_RECT,
+            ((u32)SPLASH_HEIGHT << 16) | SPLASH_WIDTH);
+    write32(texdata + IMG_TEXTURE_UPDATE_RECT,
+            ((u32)SPLASH_HEIGHT << 16) | SPLASH_WIDTH);
+    write8(texdata + IMG_TEXTURE_USE_COLORS, 1u);
+    ImTextureData_SetStatus((void *)(uintptr_t)texdata, IMG_TEXTURE_WANT_CREATE);
+
+    /* m_after() in the thunk pulled the host fields back into the mirror. If
+     * the writes were refused (newer bridge marks these fields read-only) the
+     * texture is not ours and must not be drawn. */
+    if (read32(texdata + IMG_TEXTURE_WIDTH) != SPLASH_WIDTH ||
+        read32(texdata + IMG_TEXTURE_HEIGHT) != SPLASH_HEIGHT ||
+        read32(texdata + IMG_TEXTURE_PIXELS) != (u32)(uintptr_t)pixels) {
+        forge_log(2, "[quick-start] splash: ImGui carrier texture is read-only on this Forge build; overlay picture disabled");
+        igMemFree(pixels);
+        return;
+    }
+
+    igRegisterFontAtlas(atlas);
+    splash_carrier_texdata = texdata;
+    forge_log(1, "[quick-start] splash: fallback ImGui texture carrier registered (%ux%u RGBA8, texdata=%08x)",
+              SPLASH_WIDTH, SPLASH_HEIGHT, texdata);
+}
+
+EXPORT void forge_onNvnInit(u32 get_proc_addr, u32 device, u32 queue)
+{
+    (void)queue;
+    /* The startup image is part of the optional CG skip.  When the option is
+     * OFF nothing is read, decoded, cached, or uploaded for the overlay. */
+    if (!quick_skip_opening_get())
+        return;
+    if (!splash_attempted)
+        splash_create_texture(get_proc_addr, device);
+}
+
+/* Convert a positive finite IEEE-754 float (a viewport pixel dimension) to an
+ * integer.  The plugin uses raw float words everywhere because Forge runs it
+ * in an integer-only interpreter. */
+static u32 qs_viewport_dimension(u32 bits)
+{
+    u32 exp = (bits >> 23) & 0xFFu;
+    u32 mant;
+    u32 shift;
+
+    if (exp == 0xFFu || (bits >> 31) != 0u || exp < 127u)
+        return 0u;
+    shift = exp - 127u;
+    if (shift >= 24u)
+        return 0xFFFFFFFFu; /* not a realistic viewport size */
+    mant = 0x800000u | (bits & 0x7FFFFFu);
+    if (shift >= 23u)
+        return mant << (shift - 23u);
+    return mant >> (23u - shift);
+}
+
+/* Return the IEEE-754 bits for numerator/denominator (0 <= ratio < 1) using
+ * only integer operations.  The 32-bit fractional value is accurate to about
+ * 24 significant bits, more than enough for a texture UV coordinate. */
+static u32 qs_ratio_as_float_bits(u32 numerator, u32 denominator)
+{
+    u32 quotient = 0u;
+    u32 remainder = numerator;
+    u32 i;
+    u32 highest;
+    u32 mantissa;
+
+    if (denominator == 0u || numerator == 0u)
+        return 0u;
+    if (numerator >= denominator)
+        return 0x3F800000u;
+
+    for (i = 0u; i < 32u; ++i) {
+        remainder <<= 1;
+        quotient <<= 1;
+        if (remainder >= denominator) {
+            remainder -= denominator;
+            quotient |= 1u;
+        }
+    }
+    if (quotient == 0u)
+        return 0u;
+
+    highest = 31u;
+    while (highest > 0u && (quotient & (1u << highest)) == 0u)
+        --highest;
+    if (highest >= 23u)
+        mantissa = (quotient >> (highest - 23u)) & 0x7FFFFFu;
+    else
+        mantissa = (quotient << (23u - highest)) & 0x7FFFFFu;
+    return ((highest + 95u) << 23u) | mantissa;
+}
+
+/* The texture is 640x360 (16:9).  A device viewport can have another aspect
+ * ratio; stretching the whole texture to that viewport would distort it.
+ * Instead, crop the texture's UV rectangle centrally so that the visible
+ * source aspect matches the viewport exactly.  The destination stays the full
+ * viewport, so there are no bars. */
+static void qs_splash_viewport_uv(u32 width_bits, u32 height_bits,
+                                  u32 *u0, u32 *v0, u32 *u1, u32 *v1)
+{
+    u32 width = qs_viewport_dimension(width_bits);
+    u32 height = qs_viewport_dimension(height_bits);
+
+    *u0 = 0u;
+    *v0 = 0u;
+    *u1 = 0x3F800000u;
+    *v1 = 0x3F800000u;
+    if (width < 2u || height < 2u)
+        return;
+
+    if ((u64)width * 9u < (u64)height * 16u) {
+        /* Narrower than 16:9: keep full height and crop left/right. */
+        u32 a = height * 16u;
+        u32 b = width * 9u;
+        u32 den = height * 32u;
+        *u0 = qs_ratio_as_float_bits(a - b, den);
+        *u1 = qs_ratio_as_float_bits(a + b, den);
+    } else if ((u64)width * 9u > (u64)height * 16u) {
+        /* Wider than 16:9: keep full width and crop top/bottom. */
+        u32 a = width * 9u;
+        u32 b = height * 16u;
+        u32 den = width * 18u;
+        *v0 = qs_ratio_as_float_bits(a - b, den);
+        *v1 = qs_ratio_as_float_bits(a + b, den);
+    }
+}
+
+EXPORT void forge_onImGuiFreeRender(void)
+{
+    /* Cover the black startup/loading screen before the opening CG. */
+    if (!quick_skip_opening_get())
+        return;
+    bool show = boot_before_cg();
+    u32 wbits = 0x44A00000u; /* 1280.0f */
+    u32 hbits = 0x44340000u; /* 720.0f */
+    u32 uv0x = 0u, uv0y = 0u, uv1x = 0x3F800000u, uv1y = 0x3F800000u;
+    u8 *vp;
+    void *dl;
+
+    if (!show)
+        return;
+    if (!splash_texture_id && !splash_carrier_texdata && splash_attempted &&
+        !splash_carrier_attempted)
+        splash_carrier_try();
+    if (!splash_logged && (splash_texture_id || splash_carrier_texdata)) {
+        splash_logged = true;
+        forge_log(1, "[quick-start] splash: overlay picture shown during the pre-opening black screen");
+    }
+    vp = (u8 *)igGetMainViewport();
+    if (vp && (u32)(uintptr_t)vp >= 0x1000u && (u32)(uintptr_t)vp < 0xF0000000u) {
+        u32 vw = read32((u32)(uintptr_t)vp + 16);
+        u32 vh = read32((u32)(uintptr_t)vp + 20);
+        /* Positive IEEE-754 floats compare like their bit patterns. */
+        if (vw > 0x3F800000u && vh > 0x3F800000u) {
+            wbits = vw;
+            hbits = vh;
+        }
+    }
+    qs_splash_viewport_uv(wbits, hbits, &uv0x, &uv0y, &uv1x, &uv1y);
+    dl = igGetForegroundDrawList_Nil();
+    if (!dl)
+        return;
+    /* Navy cover first: even if the texture is not ready, the black startup
+     * screen is still replaced by a clean dark-blue background. */
+    /* ImGui colors are ABGR: this is RGB #0A1F5A (opaque navy). */
+    ImDrawList_AddRectFilled(dl, 0u, 0u, wbits, hbits, 0xFF5A1F0Au, 0u, 0u);
+    if (splash_texture_id) {
+        ImDrawList_AddImage(dl, 0u, 0u, 0u,
+                            (u32)splash_texture_id, (u32)(splash_texture_id >> 32),
+                            0u, 0u, wbits, hbits,
+                            uv0x, uv0y, uv1x, uv1y, 0xFFFFFFFFu);
+    } else if (splash_carrier_texdata) {
+        /* ImTextureRef = { _TexData = carrier, _TexID = 0 }. The backend
+         * resolves the uploaded descriptor set through TexData->TexID. */
+        ImDrawList_AddImage(dl, 0u, splash_carrier_texdata, 0u, 0u, 0u,
+                            0u, 0u, wbits, hbits,
+                            uv0x, uv0y, uv1x, uv1y, 0xFFFFFFFFu);
+    }
+}
+
 /* ------------------------------------------------------------------ Forge entry points */
 
 EXPORT void forge_onLoad(PluginInitParam *params)
@@ -1459,9 +1901,8 @@ EXPORT void forge_onUpdate(float dt)
     }
 }
 
-/* Forge's Plugin UI section asks plugins to draw here.  Only the persistent
- * "Skip opening movie" checkbox belongs to this plugin; the old image picker
- * and startup overlay are gone. */
+/* Forge's Plugin UI section asks plugins to draw here.  The startup image is
+ * drawn by forge_onImGuiFreeRender above, only while the option is ON. */
 EXPORT void forge_onImGuiRender(void)
 {
     quick_skip_opening_menu();

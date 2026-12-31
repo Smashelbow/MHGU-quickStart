@@ -1,0 +1,3 @@
+#ifndef QS_FREESTANDING_MATH_H
+#define QS_FREESTANDING_MATH_H
+#endif

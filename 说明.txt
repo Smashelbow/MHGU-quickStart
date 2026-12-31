@@ -1,57 +1,103 @@
-快速启动与秒读档（quickStart）v1.32（新增 Forge 菜单开关：跳过开场动画）
+快速启动与秒读档（quickStart）v1.33（恢复启动覆盖图，仅在 Skip opening movie = ON 时启用）
 ================================================================================
+
 适用：MHGU Recomp 1.2.1（Android） / Forge 2.0.0 / 游戏 main v1.4.0
 插件文件：romfs\nativeNX\plugins\quick_start.nro
 插件显示名：Quick Start (Skip Boot & Fast Save Load)
-module id：MHGU.QuickStart.v33
+module id：MHGU.QuickStart.v34
 项目主页：https://github.com/Smashelbow/MHGU-quickStart
 
-本版新增（v1.32：Forge 菜单里的英文开关 "Skip opening movie"）
-----------------------------------------------------------------
-- Forge 的 Plugin UI 里新增一个真正可点击的复选框，标签为英文
-  `Skip opening movie`。默认没有勾选（OFF）。
-- 打开路径（游戏内）：Android 返回键或齿轮 → Settings → Mods & Cheats →
-  Forge menu (plugins) → Plugin UI → 找到 `Skip opening movie` 并点击。
-- 默认 OFF：行为与 v1.31 完全一样，保留开场 CG，玩家可以按 A 跳过或等它播完；
-  之后照常自动跳过标题画面，按有效存档数量自动进入主菜单或 Continue。
-- 打开 ON：自动跳过开场 CG（0x0F），随后沿用现有流程直接自动读档：
-  * 存档里有恰好 1 个有效角色槽：自动 Continue、自动选中唯一槽位并确认，
-    直接进入游戏，不需要按键。
-  * 没有有效角色：仍然停在主菜单，玩家可以自己选 New Game。
-  * 有多个有效角色：仍然自动打开 Continue 的存档选择，但不替玩家选槽或确认。
-- 开关只需点击一次，不需要保存按钮；修改立即保存，但**下一次完全退出重开游戏**
-  时才生效。当前这一局不会立刻跳过已经开始的 CG。
-- 设置保存在插件应用私有目录 `sdmc:/quickstart_options.bin`（Android 上位于
-  `/storage/emulated/0/Android/data/com.mhgu.recomp/files/MHGURecomp/save/sdcard/`
-  下），不是 `savedata:/`，不改动游戏存档。文件固定 16 字节：
-  `QSOP` + 版本 1 + 开关 0/1 + 保留零字节。文件不存在、损坏或长度不对时一律
-  按 OFF 处理，不影响启动。
-- 这是 v1.32 唯一新增的功能；v1.31 已彻底移除的启动图、图片读取、图片解码、
-  NVN/ImGui 覆盖层和缩略图缓存不会恢复。本版只为开关新增了 2 个 ImGui 文本/
-  复选框函数和 5 个游戏 SDK `nn::fs` 的 sdmc 读写函数（与 v1.27 用过的相同）。
+本版变更（v1.33）
+----------------
+- v1.32 的 Forge 英文开关 `Skip opening movie` 保留，默认 OFF。
+- 恢复 v1.30 的启动覆盖图完整方案：读取用户图片、PNG/JPEG/WebP 解码、640×360
+  居中铺满裁切、按实际屏幕比例裁切显示、内容指纹缩略图缓存、NVN 纹理和 ImGui
+  载体回退。不是只恢复一张固定图。
+- 覆盖图只在 `Skip opening movie` 为 ON 时工作：
+  * ON：从第一次可用渲染开始，在开场 CG（标题状态 0x0F）之前显示启动图；到
+    0x0F 后立即隐藏，后续跳过 CG、自动存档路由和自动读档沿用 v1.32 流程。
+  * OFF：插件不扫描 `app:/splash`、不读取或写入缩略图缓存、不解码图片、不向
+    NVN 查询纹理函数、不上传纹理、不创建 ImGui 载体、不绘制覆盖矩形或图片。
+    v1.32 的开场 CG 保留行为不变。
+- 开关点击后立即保存，下一次完全退出并重开游戏才生效；默认 OFF。
+- 恢复的图片信息：
+  * 图片放在 `mods\quickStart\romfs\splash\`（游戏路径 `app:/splash/`），
+    文件名和扩展名任意；按目录枚举顺序取第一张能读取并成功解码的图。
+  * 支持 PNG、JPEG、WebP（有损/无损）。文件大小 ≤ 32 MiB，宽高分别 ≤ 8192，
+    总像素 ≤ 16,000,000；每目录最多检查前 256 个目录项。
+  * 没有放置图片、目录不存在或全部图片不可用时，回退插件内嵌的默认启动图。
+  * 图片先等比放大铺满 640×360 内部纹理并居中裁切，显示时再按设备视口实际
+    宽高比从中心裁切 UV，最终铺满屏幕，不留黑边，不拉伸。
+  * 图片内容指纹（FNV-1a 32 位 + 原文件字节数）与原图字节数一起参与缓存判断；
+    命中时直接读取应用私有的 640×360 RGBA 缩略图，不重新解码、缩放或内部裁切。
+    缓存不是游戏存档，位置为 `sdmc:/quickstart_splash_cache_v2.bin`，不写入
+    `savedata:/`。文件名改变但内容相同仍命中；同名换图会失效并重新解码。
+  * 当前不处理 JPEG EXIF 方向标记；图片只在启动时读取一次，换图后需完全重启。
+  * 旧的桌面换图工具只支持到 v1.25，本版不需要；直接放图即可。
+
+v1.32 可靠基线
+-------------
+- v1.32 是经过平板验证的无图片代码可靠版本（NRO 28,672 字节，module id
+  `MHGU.QuickStart.v33`，SHA-256
+  `06ffa200a1eb9be337920c5f4846534611ffd32840b28c68e4f576d03d547d67`）。
+- 本地发布仓库保留分支 `v1.32-reliable`（commit `11ccf66`），并保留发布包备份
+  `C:\gu\quickStart-v1.32-reliable.zip`，SHA-256
+  `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`。
+- v1.33 及之前的 v1.28–v1.32 均未推送到 GitHub，未打 git tag，未创建 Release；
+  GitHub 最新正式发布仍为 v1.25.0。只有用户明确批准后才能推送。
+
+启动新版耗时对比（2027-01-01 平板实测）
+------------------------------------
+测量方法：每轮先 force-stop，等 1 秒，清空 logcat；用设备 `date` 记录启动命令前
+时间；`monkey` 启动游戏；轮询带 epoch 时间戳的 logcat，直到出现
+`[quick-start] boot: auto-Continue opened`。每次 5 轮取中位数。统计包含游戏正常
+启动、其他插件加载和 Forge 框架，不是纯图片处理时间。
+
+- 无覆盖层基线：平板当时仍安装 v1.32 完全无图片代码的 NRO，开关 ON，安装 v1.33
+  之前先测。
+- 有覆盖层：安装 v1.33 后，开关 ON，使用同一张 1720×1080 JPEG，缓存已由 v1.30
+  建立；v1.33 首次 ON 启动日志确认 `thumbnail cache hit`（不重新解码），随后用同一
+  脚本再测 5 轮。测量时平板存档为 1 个有效角色，基线和 v1.33 使用同一存档状态。
+
+指标：ActivityTaskManager 的 `START u0 ... com.mhgu.recomp` 到 auto-Continue。
+
+| 版本 | 5 轮（秒） | 中位数 | 平均 | 范围 |
+|---|---|---|---|---|
+| v1.32 无图片代码 | 5.486 / 5.221 / 5.191 / 5.248 / 5.402 | 5.248 | 5.310 | 5.191–5.486 |
+| v1.33 ON + 覆盖图缓存命中 | 5.634 / 5.352 / 5.487 / 5.109 / 5.425 | 5.425 | 5.401 | 5.109–5.634 |
+
+- 本轮中位数差 **+0.177 秒**，平均差 **+0.091 秒**。
+- launch 命令到 auto-Continue：v1.32 中位数 5.412 秒（平均 5.474）；v1.33 中位数
+  5.585 秒（平均 5.559）；中位数差 +0.173 秒，平均差 +0.085 秒。
+- quickStart NRO 加载日志到 auto-Continue：v1.32 中位数 3.049 秒（平均 3.075）；
+  v1.33 中位数 3.224 秒（平均 3.187）；中位数差 +0.175 秒，平均差 +0.112 秒。
+- 5 轮样本较少，存在正常启动波动；+0.177 秒是整次启动的中位数差，不能全部归因
+  于覆盖图。本次当前 1720×1080 图的 `option:` 到 `thumbnail cache hit:` 日志间隔为
+  0.041 秒（含目录扫描、读原图计算指纹和读缓存）；图片处理这一段远小于启动总差。
+- 首次遇到一张新图时仍需同步解码。v1.30 对 1280×720 图的实测首次约 0.94 秒，之后
+  内容哈希匹配、缓存命中约 0.011 秒；用户已明确首次开销可以接受。本次 v1.33 安装
+  后首次 ON 启动已命中旧缓存，没有重测首次解码。
 
 功能
 ----
-- 启动阶段（默认 OFF）：
+- 启动阶段：
   * CAPCOM 标志（0x06）用临时 Confirm 送走，原版 handler 正常清理。
   * 健康提示（0x0E，以及 0x0B 的提示路径）自动推进，不向玩家输入注入按键。
-  * 开场 CG（0x0F）不自动跳过、不修改计时器，由玩家按 A 或自然播完。
   * 标题画面（0x10）通过原版 handler 自己的确认分支程序化跳过，不注入 A。
-  * 自动进入主菜单（0x11）。
-- 启动阶段（开关 ON）：
-  * CAPCOM 标志和健康提示仍像默认一样自动送走。
-  * 开场 CG（0x0F）只在该开关为 ON 时获得一次临时 Confirm（0x2000），由原版
-    CG handler 自己执行跳过并进入标题状态 0x10。不会改写 CG 计时器，玩家原有
-    输入在更新后恢复。
-  * 随后标题画面仍程序化跳过，存档路由和自动读档与默认 OFF 完全相同。
+  * 自动进入主菜单（0x11），按存档数量自动路由。
+- `Skip opening movie`（默认 OFF）：
+  * OFF：开场 CG（0x0F）不自动跳过、不修改计时器，玩家可按 A 或等它播完；
+    覆盖图也不工作。
+  * ON：开场 CG 只在该开关为 ON 时获得一次临时 Confirm（0x2000），由原版 CG
+    handler 自己跳过并进入标题状态 0x10。覆盖图在进入 0x0F 前显示，之后隐藏。
+  * 开关在下一次完全重启后生效，当前这一局不会立刻跳过已经开始的 CG。
 - 存档路由：
   * 0 个有效角色/存档探测失败：停留在主菜单，玩家可以自己选择 New Game。
   * 恰好 1 个有效角色：自动打开 Continue、选中唯一槽位并完成 Character Select
     确认，直接写入消息窗口的 YES 结果，然后由游戏完成真正的存档读取。
   * 多个有效角色：自动打开 Continue 的存档选择界面，但不替玩家选槽或确认。
 - 读档加速：
-  * Continue 读档期间跳过摆 pose、288 帧计时、淡入淡出等待和音频淡出等待，
-    随后仍由游戏读取角色和场景数据。
+  * Continue 读档期间跳过摆 pose、288 帧计时、淡入淡出等待和音频淡出等待。
   * 自动读档离开 Continue 后立即恢复原版行为；后续手动 Continue 仍由玩家选档。
 
 不修改的内容
@@ -59,11 +105,14 @@ module id：MHGU.QuickStart.v33
 - 不改动任何游戏存档内容，不写 `savedata:/`。
 - 存档探测只读 `savedata:/system`（或备用 `system_backup`）的 0x2C 字节头部，
   并按 Forge 要求成对挂载、卸载。
-- 开关只写应用私有的 `sdmc:/quickstart_options.bin`，不写游戏存档，也不联网。
+- 开关只写应用私有的 `sdmc:/quickstart_options.bin`（16 字节：`QSOP` + 版本 1 +
+  开关 0/1 + 保留零字节），不写游戏存档，也不联网。文件缺失、损坏或长度不对时
+  按 OFF 处理。
+- 启动图只读 `app:/splash/` 下的用户图片；只有开关 ON 且解码成功时才写应用私有
+  缩略图缓存。OFF 时不扫描、不读取、不写缓存。原始用户图片不会被修改。
 - 不修改任何游戏 ARC、贴图、GUI、任务规则、奖励、HP 规则或猫车次数。
-- 不添加启动覆盖层，不改动开场 CG 的播放逻辑；只按开关决定是否给它一次临时
-  Confirm 让原版 handler 自己跳过。
-- 不产生或使用任何启动图缓存文件，也不读取用户图片。
+- 不改动开场 CG 的播放逻辑本身；开关 ON 只给它一次临时 Confirm 让原版 handler
+  自己跳过，OFF 保留原版 CG。
 
 安装 / 卸载
 -----------
@@ -76,68 +125,71 @@ module id：MHGU.QuickStart.v33
     quickStart\说明.txt
     quickStart\romfs\nativeNX\plugins\quick_start.nro
 
-不需要桌面换图工具，不需要放图片，也不需要新建 `romfs\splash\`。
+启动图是可选的：已有 `mods\quickStart\romfs\splash\` 和图片会继续使用；没有图片时
+回退内嵌默认图。旧的图片、`originals` 和缓存文件请保留，不要为了升级而删除。
+升级时只需替换 `说明.txt` 和 NRO；已经保存的开关偏好仍在应用私有目录里。
 卸载时删除或改名 `mods\quickStart` 文件夹，完全退出并重开游戏后生效。
-升级时替换 `说明.txt` 和 NRO 即可；旧的图片和缓存文件保留也不会被读取。
-已经保存的开关偏好仍在应用私有目录里；默认 OFF 时删除该文件同样回到默认 OFF。
 
-Forge 菜单开关
---------------
+Forge 菜单开关与启动图使用
+--------------------------
 1. 在游戏中按 Android 返回键（或屏幕上的齿轮）打开 Settings。
 2. 进入 Mods & Cheats → Forge menu (plugins) → Plugin UI。
 3. 找到英文标签 `Skip opening movie`，点击复选框，勾选为 ON 或取消为 OFF。
 4. 下方文字会显示 ON/OFF 状态并提示下一次启动生效；日志也会记录
    `Skip opening movie = ON/OFF`。
-5. **完全退出并重新打开游戏**（只回到标题不算重启）后生效。默认 OFF 时打开 CG，
-   ON 时跳过 CG 并沿用自动存档路由。
+5. **完全退出并重新打开游戏**（只回到标题不算重启）后生效。OFF 时打开 CG，
+   也不加载覆盖图；ON 时先显示启动图，到 CG 状态后隐藏并跳过 CG。
+6. 要换启动图：把任意文件名的 PNG/JPEG/WebP 放入
+   `mods\quickStart\romfs\splash\`（不要放 `quickStart` 根目录或 `romfs` 根目录，
+   不扫描子文件夹），完全退出并重开游戏。多张有效图时实际使用哪张由目录枚举
+   顺序决定；第一张不可用时会继续尝试下一张。只有 ON 才会读取启动图。
 
 预期日志
 --------
-默认没有偏好文件时启动：
+默认没有偏好文件时启动（OFF，无覆盖图）：
 
     [quick-start] installed: title=0087b544 fade=005f85fc transition=00739578 title_skip=0087bbec title_continue=0087d44c save_ui=00881f50 charselect_step=005e2a4c pose_skip=1 sound_skip=1
     [quick-start] option: Skip opening movie = OFF (default)
     [quick-start] boot: CAPCOM startup logo auto-skipped (state 06 -> 07)
     [quick-start] boot: health notice skipped (state 0e -> 0f)
     [quick-start] boot: opening CG reached (state 0f); auto-Confirm disabled, original A-skip active
-    [quick-start] boot: title screen skipped programmatically (state 10 -> 11, no key input)
 
-在 Forge Plugin UI 中把开关点击为 ON 时：
+开关 ON 且缓存命中时（本机 Forge 2.0.0 走 ImGui 载体回退）：
 
-    [quick-start] option: Skip opening movie set to ON; takes effect on the next launch
-
-下次完全重启且开关 ON 时：
-
-    [quick-start] option: Skip opening movie = ON (saved)
+    [quick-start] splash: app:/splash: 1 entries
+    [quick-start] splash: thumbnail cache hit: app:/splash/1767423734242.jpg (1720x1080; content e6479313/971639 bytes; no decode)
+    [quick-start] splash: forge_graphics_registerTexture failed
+    [quick-start] splash: fallback ImGui texture carrier registered (640x360 RGBA8, texdata=04e12f00)
+    [quick-start] splash: overlay picture shown during the pre-opening black screen
     [quick-start] boot: health notice skipped (state 0e -> 0f)
     [quick-start] boot: opening CG reached (state 0f); Skip opening movie is ON, auto-Confirm armed
     [quick-start] boot: opening CG skipped by option (state 0f, Confirm injected)
     [quick-start] boot: opening CG finished or skipped (state 0f -> 10)
-    [quick-start] boot: title screen skipped programmatically (state 10 -> 11, no key input)
 
-单存档自动读档时（不论开关 ON 或 OFF 的正常启动都会出现）：
+新图首次解码并写缓存时会出现（示例）：
 
-    [quick-start] boot: save probe system size=5159100 flags=01/00/00 last_played=0 count=1
-    [quick-start] boot: save route: one save in slot 0 -> skip Main Menu, auto-Continue and auto-load
-    [quick-start] boot: auto-Continue opened (state 11 -> 13, single save auto-load armed)
-    [quick-start] boot: auto-load single save: forcing Character Select confirm branch (helper=01 row=00 slot=00; no key input)
-    [quick-start] boot: auto-load single save: answering Character Select prompt YES directly (helper=01 row=00 slot=00; no key input)
-    [quick-start] boot: auto-load single save: title sequence finished (state 1d, selected slot 00)
+    [quick-start] splash: app:/splash: 1 entries
+    [quick-start] splash: external image loaded: app:/splash/my-picture.png (1280x720 -> 640x360 cover crop; no key input)
+    [quick-start] splash: thumbnail cache stored: app:/splash/my-picture.png (1280x720; content 0123abcd/123456 bytes; 640x360 RGBA)
 
-无角色时日志显示 `save route: no saves -> Main Menu`；多存档时显示
-`saves -> skip Main Menu, open Continue save selection`，不会出现自动确认行。
-出现 `unexpected ... branch` 或 `unexpected ... function` 表示游戏版本/入口指令不匹配，
-对应 hook 不会安装，以免破坏游戏。不会再出现任何 `splash:`、`overlay picture shown`、
-`external image loaded` 或 `thumbnail cache` 日志。
+没有可用外部图时：
+
+    [quick-start] splash: no usable image in app:/splash; using embedded image
+
+OFF 启动时不会出现任何 `[quick-start] splash:` 行。若出现
+`unexpected ... branch`、`unexpected ... function` 或 `hook failed`，表示游戏版本/
+入口指令不匹配，对应 hook 不会安装，以免破坏游戏。
 
 兼容性 / 注意
-------------
+-------------
 - 仅针对 Android 版 MHGU 1.4.0 + Forge 2.0.0 开发并在平板上实机验证；PC 版、
   其他游戏版本或其它 Forge 构建未测试。
-- 启动图已彻底移除；进入 CG 之前看到原有黑屏属于正常现象，插件不会再遮盖它。
-- 默认 OFF 时开场 CG 保留，仍需玩家按 A 跳过；只有明确打开 `Skip opening movie`
-  时才会自动跳过 CG。标题画面的程序化跳过不受这个开关影响，仍始终启用。
+- 开关默认 OFF 时开场 CG 保留，仍需玩家按 A 跳过；只有明确打开
+  `Skip opening movie` 时才会自动跳过 CG 并显示启动覆盖图。标题画面的程序化
+  跳过不受这个开关影响，仍始终启用。
 - 开关偏好是插件自己的应用私有文件，不是游戏存档；不要把它复制到 `savedata:/`。
+- 启动图缓存也是插件自己的应用私有文件，不是游戏存档；缓存缺失、损坏或写入
+  失败时会回退到同步解码，不会阻断启动。
 - 联机时只影响本地玩家的启动与读档过渡，不修改远程玩家；联机同步影响未测试。
 - 入口指令不匹配时插件会记录警告并放弃对应功能，不会强行运行不兼容的 hook。
 - 若 Forge 菜单或其它 mod 修改了相同的游戏代码，功能可能不可用；请查看日志中的
@@ -145,26 +197,43 @@ Forge 菜单开关
 
 构建信息
 --------
-NRO 大小：28,672 字节
-NRO SHA-256：06ffa200a1eb9be337920c5f4846534611ffd32840b28c68e4f576d03d547d67
-module id：MHGU.QuickStart.v33
-导入（16 个）：
-  Forge 主机函数（9 个）：forge_mem_getMainTextAddr、forge_hook_create、forge_log、
-  forge_fs_mountSaveData、forge_fs_openFile、forge_fs_getFileSize、
-  forge_fs_readFile、forge_fs_closeFile、forge_fs_unmountSaveData；
-  ImGui 文本/复选框（2 个）：igCheckbox、igTextWrapped；
-  游戏 SDK nn::fs sdmc 读写（5 个）：MountSdCard、OpenFile、CreateFile、
-  WriteFile、CloseFile。
-没有任何图形/覆盖层/NVN 导入、图片解码器或第三方图片库。
+NRO 大小：1,114,112 字节
+NRO SHA-256：befc1045c625aaed2b8233b4bee42be60ceb67ba9e862824a27f503ab1550122
+module id：MHGU.QuickStart.v34
+导入（31 个）：
+  Forge 主机函数（10 个）：forge_log、forge_graphics_registerTexture、
+  forge_mem_getMainTextAddr、forge_hook_create、forge_fs_mountSaveData、
+  forge_fs_openFile、forge_fs_getFileSize、forge_fs_readFile、
+  forge_fs_closeFile、forge_fs_unmountSaveData；
+  ImGui（13 个）：igGetMainViewport、igGetForegroundDrawList_Nil、
+  ImDrawList_AddRectFilled、ImFontAtlas_ImFontAtlas、
+  ImFontAtlas_AddCustomRect、igMemAlloc、ImTextureData_DestroyPixels、
+  ImTextureData_SetStatus、igMemFree、ImDrawList_AddImage、
+  igRegisterFontAtlas、igCheckbox、igTextWrapped；
+  游戏 SDK nn::fs（8 个）：MountSdCard、OpenFile、CreateFile、WriteFile、
+  CloseFile、OpenDirectory、ReadDirectory、CloseDirectory。
 最终 ELF 经 Capstone 扫描为 0 条 VFP/NEON 指令。
-离线 ARM 模拟测试：218 项断言全部通过（覆盖默认 OFF、CG 保留、UI 点击 ON/OFF、
-16 字节偏好写入与 Flush、重启读取、损坏/截断回退、ON 时 CG 自动跳过并自动
-Continue、7 个游戏函数入口 hook + 3 个内层分支 hook、零/单/多存档、Character
-Select 程序化确认、Continue 快速读档、淡入淡出回调和挂载失败回退）。
+离线 ARM 模拟测试：360 项断言全部通过（覆盖默认 OFF 不扫描/不解码/不读缓存/
+不查询 NVN/不画覆盖层、ON 时覆盖层和外部图片、缓存命中、PNG/JPEG/WebP 解码、
+屏幕比例裁切、7 个游戏函数入口 hook + 3 个内层分支 hook、零/单/多存档、
+Character Select 程序化确认、Continue 快速读档、淡入淡出回调和挂载失败回退）。
 源码构建：在项目目录运行 `python build.py`（需要 Zig 0.17.1 或 ARM 交叉编译器），
 再运行 `python test_emulation.py`（需要 requirements-dev.txt 中的 Unicorn/Keystone）。
+
+实机验证（2027-01-01，安装 v1.33 后）
+------------------------------------
+- 安装哈希确认：本地、平板和发布树 NRO 均为
+  `befc1045c625aaed2b8233b4bee42be60ceb67ba9e862824a27f503ab1550122`。
+- OFF 启动：日志确认 `option: Skip opening movie = OFF (saved)`、保留开场 CG；
+  `[quick-start] splash:` 行数为 0，缩略图缓存时间未变化；截图显示原版
+  CAPCOM Presents 开场画面。
+- ON 启动：日志出现 `thumbnail cache hit`、`overlay picture shown`、
+  `opening CG skipped by option`；启动阶段截图与 `romfs/splash` 中用户图片的
+  裁切画面一致；随后自动读取唯一角色并进入游戏，`[abort]` 为 0。
+- 耗时对比见上面的 5 轮表格。
 
 许可证
 ------
 插件代码采用 MIT License（见项目 LICENSE）。Monster Hunter 名称、logo 及游戏
 素材版权归 Capcom 所有；本 mod 不包含、不覆盖任何游戏资源，为非官方粉丝作品。
+第三方图片解码器 stb_image 和 libwebp 的许可说明保留在源码 `third_party` 中。

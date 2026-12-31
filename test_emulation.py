@@ -16,7 +16,12 @@ Runs the built ELF against recording forge_* stubs in Unicorn and checks:
 - one-shot boot skip ending at the Main Menu after the CG is skipped
 - fade transitions completed through the original transition update (callbacks intact)
 - fade-busy bypass during Continue save loading; real value during boot
-- no startup image/overlay/NVN/ImGui entry points are imported or exported
+- overlay only when Skip opening movie is ON; OFF does not scan, decode, cache,
+  query NVN, upload or draw any startup image
+- ON shows the splash during pre-opening startup, hidden from the CG onward
+- external startup image: app:/splash arbitrary-name directory scan,
+  PNG/JPEG/WebP decode, 640x360 center-cropped cover, fallback, direct NVN
+  storage and ImGui carrier pixel copy
 - Continue timer clearing, leaving Continue, and timeout cleanup
 """
 import base64
@@ -95,6 +100,9 @@ REC_OPTION_FLUSH = 0x3AC
 REC_OPTION_FILE = 0x3B0
 REC_OPTION_PRESENT = 0x3C0
 REC_OPTION_SIZE = 0x3C4
+# External-image tests use this scratch word for their bump allocator.  It was
+# originally 0x3A0, which now belongs to the UI checkbox test toggle.
+REC_EXT_BUMP = 0x3C8
 REC_REG_CALLS = 0x180
 REC_REG_TEX = 0x184
 REC_REG_VIEW = 0x188
@@ -1366,15 +1374,30 @@ class Machine:
             "forge_fs_getFileSize": STUB_FS_SIZE,
             "forge_fs_readFile": STUB_FS_READ,
             "forge_fs_closeFile": STUB_FS_CLOSE,
-            "forge_fs_mountSaveData": STUB_FS_MOUNT,
-            "forge_fs_unmountSaveData": STUB_FS_UNMOUNT,
-            "igCheckbox": STUB_CHECKBOX,
-            "igTextWrapped": STUB_UI,
+            "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci": STUB_FS_OPEN_DIR,
+            "_ZN2nn2fs13ReadDirectoryEPxPNS0_14DirectoryEntryENS0_15DirectoryHandleEx": STUB_FS_READ_DIR,
+            "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE": STUB_FS_CLOSE_DIR,
             "_ZN2nn2fs11MountSdCardEPKc": STUB_FS_MOUNT_SD,
             "_ZN2nn2fs10CreateFileEPKcx": STUB_FS_CREATE,
             "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci": STUB_FS_OPEN_SD,
             "_ZN2nn2fs9WriteFileENS0_10FileHandleExPKvjRKNS0_11WriteOptionE": STUB_FS_WRITE,
             "_ZN2nn2fs9CloseFileENS0_10FileHandleE": STUB_FS_CLOSE_SD,
+            "forge_fs_mountSaveData": STUB_FS_MOUNT,
+            "forge_fs_unmountSaveData": STUB_FS_UNMOUNT,
+            "igCheckbox": STUB_CHECKBOX,
+            "igTextWrapped": STUB_UI,
+            "forge_graphics_registerTexture": STUB_GFX_REG,
+            "ImFontAtlas_ImFontAtlas": STUB_ATLAS_NEW,
+            "ImFontAtlas_AddCustomRect": STUB_ADD_CUSTOM_RECT,
+            "ImTextureData_DestroyPixels": STUB_TEX_DESTROY,
+            "ImTextureData_SetStatus": STUB_TEX_SET_STATUS,
+            "igMemAlloc": STUB_MEM_ALLOC,
+            "igMemFree": STUB_MEM_FREE,
+            "igGetMainViewport": STUB_VIEWPORT,
+            "igGetForegroundDrawList_Nil": STUB_DRAWLIST,
+            "ImDrawList_AddRectFilled": STUB_RECT,
+            "ImDrawList_AddImage": STUB_ADDIMAGE,
+            "igRegisterFontAtlas": STUB_REG_ATLAS,
         }
         imports = dynamic_imports(elf)
         assert set(imports.values()) == set(stubs), imports
@@ -1476,13 +1499,19 @@ def force_post_opening(m, state=0x10):
     m.write32(PLUGIN_BASE + m.sym["g_title_object"], TITLE)
 
 
+def enable_skip_opening_overlay(m):
+    """Mark the persistent option as loaded+ON for tests that need the overlay."""
+    m.mu.mem_write(PLUGIN_BASE + m.sym["quick_skip_opening_enabled"], b"\x01")
+    m.mu.mem_write(PLUGIN_BASE + m.sym["quick_skip_opening_loaded"], b"\x01")
+
+
 def test_startup_07():
     m = Machine()
     check(m.read32(RECORD + REC_HOOKS) == 10,
           "startup: seven function-entry hooks and three interior branch hooks installed")
     check(m.sym["forge_onInit"] != 0 and m.sym["forge_onUpdate"] != 0, "plugin lifecycle symbols present")
-    check(m.sym.get("forge_onNvnInit", 0) == 0 and m.sym.get("forge_onImGuiFreeRender", 0) == 0,
-          "overlay entry points removed")
+    check(m.sym.get("forge_onNvnInit", 0) != 0 and m.sym.get("forge_onImGuiFreeRender", 0) != 0,
+          "overlay entry points exported")
     check(m.sym.get("forge_onImGuiRender", 0) != 0,
           "Forge Plugin UI entry point exported for the option checkbox")
     m.call(PLUGIN_BASE + m.sym["forge_onImGuiRender"])
@@ -2410,7 +2439,7 @@ def test_load_timeout():
         if m.title_state() == 0x11:
             break
     m.write32(SYSTEM + 0x6BFC, 0)
-    check(m.title_state() == 0x11, "auto boot reaches Main Menu before timeout test")
+    check(m.title_state() == 0x11, "auto splash boot reaches Main Menu before timeout test")
     m.write32(RECORD + REC_FADE_BUSY_VALUE, 1)
     m.write32(RECORD + REC_CONTINUE_MODE, 1)
     m.set_title_state(0x13, sub=4)
@@ -2423,6 +2452,744 @@ def test_load_timeout():
     for _ in range(2):
         m.on_update()
     check(m.fade_busy() == 1, "load fast mode ends after grace frames")
+
+
+def test_overlay_option_gate():
+    m = Machine()
+    sym = m.sym
+    getproc_hits = []
+    m.mu.mem_write(NVN_GETPROC, asm("mov r0, #0\nbx lr", NVN_GETPROC))
+
+    def getproc_probe(uc, address, size, user):
+        if address == NVN_GETPROC:
+            getproc_hits.append(address)
+
+    m.mu.hook_add(UC_HOOK_CODE, getproc_probe, begin=NVN_GETPROC,
+                  end=NVN_GETPROC + 4)
+    m.write32(PLUGIN_BASE + sym["splash_texture_id"], 0x55667788)
+    m.write32(PLUGIN_BASE + sym["splash_texture_id"] + 4, 0x11223344)
+    m.set_title_state(0x07)
+    m.write32(PLUGIN_BASE + sym["g_title_object"], TITLE)
+    m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(not getproc_hits and m.read32(RECORD + REC_REG_CALLS) == 0,
+          "option OFF: NVN init does not query NVN or start overlay texture setup")
+    check(m.read32(RECORD + REC_RECT_CALLS) == 0 and
+          m.read32(RECORD + REC_IMG_CALLS) == 0,
+          "option OFF: no overlay rectangle or image is drawn")
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 0 and
+          m.read32(RECORD + REC_CARRIER_REG) == 0,
+          "option OFF: no ImGui carrier texture is attempted")
+    check(m.read32(RECORD + REC_EXT_APP_OPENS) == 0 and
+          m.read32(RECORD + REC_SAVE_OPENS) == 0,
+          "option OFF: no app:/ image scan or save read starts")
+
+    enable_skip_opening_overlay(m)
+    m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000)
+    check(len(getproc_hits) == 15,
+          "option ON: NVN init proceeds to overlay texture setup")
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1 and
+          m.read32(RECORD + REC_IMG_CALLS) == 1,
+          "option ON: pre-opening overlay is drawn once the option is enabled")
+
+
+def test_overlay():
+    m = Machine()
+    sym = m.sym
+    enable_skip_opening_overlay(m)
+    check("splash_texture_id" in sym, "splash_texture_id symbol present")
+    check(m.read32(RECORD + REC_RECT_CALLS) == 0, "no overlay drawn before first free render")
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1,
+          "overlay covers the startup black screen before the title object exists")
+    check(m.read32(RECORD + REC_IMG_CALLS) == 0,
+          "no image drawn before the NVN texture is registered")
+    check(m.read32(RECORD + REC_RECT_ARGS + 4) == 0 and
+          m.read32(RECORD + REC_RECT_ARGS + 8) == 0 and
+          m.read32(RECORD + REC_RECT_ARGS + 12) == 0x44A00000 and
+          m.read32(RECORD + REC_RECT_ARGS + 16) == 0x44340000,
+          "overlay rect covers the full viewport (0,0)-(1280,720)")
+    check(m.read32(RECORD + REC_RECT_ARGS + 20) == 0xFF5A1F0A,
+          "fallback background color is opaque navy (#0A1F5A, ImGui ABGR)")
+    # Simulate a successful NVN texture registration.
+    m.write32(PLUGIN_BASE + sym["splash_texture_id"], 0x55667788)
+    m.write32(PLUGIN_BASE + sym["splash_texture_id"] + 4, 0x11223344)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_IMG_CALLS) == 1,
+          "overlay image drawn once texture is registered during pre-opening black")
+    check(m.read32(RECORD + 0x190) == RECORD + 0x600, "AddImage uses the foreground draw list")
+    check(m.read32(RECORD + 0x198) == 0 and m.read32(RECORD + 0x19c) == 0,
+          "ImTextureRef _TexData is null (texture id used)")
+    check(m.read32(RECORD + 0x1a0) == 0x55667788 and m.read32(RECORD + 0x1a4) == 0x11223344,
+          "AddImage gets the registered 64-bit ImTextureID")
+    check(m.read32(RECORD + 0x1a8) == 0 and m.read32(RECORD + 0x1ac) == 0 and
+          m.read32(RECORD + 0x1b0) == 0x44A00000 and m.read32(RECORD + 0x1b4) == 0x44340000,
+          "image drawn full-screen over the viewport")
+    check(m.read32(RECORD + 0x1b8) == 0 and m.read32(RECORD + 0x1bc) == 0 and
+          m.read32(RECORD + 0x1f0) == 0x3F800000 and m.read32(RECORD + 0x1f4) == 0x3F800000 and
+          m.read32(RECORD + 0x1f8) == 0xFFFFFFFF,
+          "image UVs are (0,0)-(1,1) and color is white")
+    # It stays visible through the pre-opening startup states and disappears
+    # as soon as the opening CG state 0x0F is reached.
+    m.set_title_state(0x07)
+    m.write32(PLUGIN_BASE + sym["g_title_object"], TITLE)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_IMG_CALLS) == 2,
+          "overlay stays visible through pre-opening startup states")
+    m.set_title_state(0x0E)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_IMG_CALLS) == 3,
+          "overlay remains visible on the pre-CG health-notice state 0x0E")
+    m.set_title_state(0x0F)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_IMG_CALLS) == 3,
+          "overlay disappears when the opening CG state 0x0F is reached")
+    m.set_title_state(0x10)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_IMG_CALLS) == 3,
+          "overlay is not shown on the post-CG title screen state 0x10")
+
+    # A full post-CG path has no overlay and no Main-Menu linger.
+    m2 = Machine()
+    enable_skip_opening_overlay(m2)
+    m2.set_title_state(0x0F)
+    m2.title_update()
+    check(m2.title_state() == 0x10, "overlay timing test: CG is auto-skipped by the option")
+    m2.write32(SYSTEM + 0x6BFC, 0)
+    m2.title_update()  # programmatic title skip -> 0x11
+    check(m2.title_state() == 0x11,
+          "title programmatic skip reaches Main Menu in overlay timing test")
+    m2.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m2.read32(RECORD + REC_RECT_CALLS) == 0 and
+          m2.read32(RECORD + REC_IMG_CALLS) == 0,
+          "overlay is not shown after the CG or on the Main Menu (no linger)")
+
+
+def test_overlay_viewport_aspect():
+    def float_bits(value):
+        return struct.unpack("<I", struct.pack("<f", value))[0]
+
+    def bit_float(bits):
+        return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+    # The texture is 16:9.  A narrower or wider viewport must receive a
+    # center-cropped UV rectangle, while the destination stays the full
+    # viewport so there are no bars.  The visible UV aspect must equal the
+    # viewport aspect exactly (within float precision), which is what proves
+    # the on-screen image is not stretched.
+    for label, width, height, expected in [
+        ("tablet 3040x1904", 3040, 1904,
+         (3104 / 60928, 0.0, 57824 / 60928, 1.0)),
+        ("ultrawide 2560x1080", 2560, 1080,
+         (0.0, 5760 / 46080, 1.0, 40320 / 46080)),
+    ]:
+        m = Machine()
+        enable_skip_opening_overlay(m)
+        sym = m.sym
+        m.write32(RECORD + 0x310, float_bits(width))
+        m.write32(RECORD + 0x314, float_bits(height))
+        m.write32(PLUGIN_BASE + sym["splash_texture_id"], 0x55667788)
+        m.write32(PLUGIN_BASE + sym["splash_texture_id"] + 4, 0x11223344)
+        m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+        check(m.read32(RECORD + REC_IMG_CALLS) == 1 and
+              m.read32(RECORD + 0x1a8) == 0 and m.read32(RECORD + 0x1ac) == 0 and
+              m.read32(RECORD + 0x1b0) == float_bits(width) and
+              m.read32(RECORD + 0x1b4) == float_bits(height),
+              f"overlay {label}: image destination still covers the full viewport")
+        got = (bit_float(m.read32(RECORD + 0x1b8)),
+               bit_float(m.read32(RECORD + 0x1bc)),
+               bit_float(m.read32(RECORD + 0x1f0)),
+               bit_float(m.read32(RECORD + 0x1f4)))
+        check(all(abs(a - b) < 1e-6 for a, b in zip(got, expected)),
+              f"overlay {label}: UV rectangle is center-cropped for the viewport")
+        u0, v0, u1, v1 = got
+        visible_aspect = (u1 - u0) * 640.0 / ((v1 - v0) * 360.0)
+        check(abs(visible_aspect - width / height) < 1e-5,
+              f"overlay {label}: visible image aspect matches the viewport (no stretch)")
+
+
+def test_overlay_opening():
+    pre = Machine()
+    enable_skip_opening_overlay(pre)
+    pre.set_title_state(0x07)
+    pre.write32(PLUGIN_BASE + pre.sym["g_title_object"], TITLE)
+    pre.call(PLUGIN_BASE + pre.sym["forge_onImGuiFreeRender"])
+    check(pre.read32(RECORD + REC_RECT_CALLS) == 1,
+          "splash overlay is visible on the pre-opening startup screen")
+
+    logo = Machine()
+    enable_skip_opening_overlay(logo)
+    logo.set_title_state(0x06)
+    logo.write32(PLUGIN_BASE + logo.sym["g_title_object"], TITLE)
+    logo.call(PLUGIN_BASE + logo.sym["forge_onImGuiFreeRender"])
+    check(logo.read32(RECORD + REC_RECT_CALLS) == 1,
+          "splash overlay covers the pre-opening CAPCOM/startup state 0x06")
+
+    # The health notice (0x0E) is still before the opening CG, so it is covered.
+    # It is skipped into the CG (0x0F); the overlay must disappear there.
+    m = Machine()
+    enable_skip_opening_overlay(m)
+    m.set_title_state(0x0E, sub=0)
+    m.write32(PLUGIN_BASE + m.sym["g_title_object"], TITLE)
+    m.write32(SYSTEM + 0x6BFC, 0x1234)
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1,
+          "splash overlay covers the pre-CG health-notice state 0x0E")
+    m.title_update()
+    check(m.title_state() == 0x0F,
+          "overlay opening test: health notice skip enters CG state 0x0F")
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1 and m.read32(RECORD + REC_IMG_CALLS) == 0,
+          "splash overlay is hidden during the opening CG state 0x0F")
+
+    # The player's A skips the CG and enters title state 0x10; the overlay
+    # never returns after the CG.
+    m.write32(SYSTEM + 0x6BFC, 0x2000)
+    m.title_update()
+    check(m.title_state() == 0x10,
+          "overlay opening test: player's A skips the CG into state 0x10")
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1 and m.read32(RECORD + REC_IMG_CALLS) == 0,
+          "splash overlay does not return after the opening CG finishes or is skipped")
+
+
+def test_nvn_init():
+    m = Machine()
+    enable_skip_opening_overlay(m)
+    sym = m.sym
+    names = [
+        "nvnMemoryPoolBuilderSetDevice", "nvnMemoryPoolBuilderSetDefaults",
+        "nvnMemoryPoolBuilderSetStorage", "nvnMemoryPoolInitialize",
+        "nvnTextureBuilderSetDevice", "nvnTextureBuilderSetDefaults",
+        "nvnTextureBuilderSetFlags", "nvnTextureBuilderSetTarget",
+        "nvnTextureBuilderSetSize2D", "nvnTextureBuilderSetLevels",
+        "nvnTextureBuilderSetFormat", "nvnTextureBuilderSetSamples",
+        "nvnTextureBuilderSetStride", "nvnTextureBuilderSetStorage",
+        "nvnTextureInitialize",
+    ]
+    table = {name: NVN_FN_BASE + 0x10 * i for i, name in enumerate(names)}
+    calls = []
+    for addr in [NVN_GETPROC] + list(table.values()):
+        m.mu.mem_write(addr, asm("bx lr", addr))
+    addr_to_name = {v: k for k, v in table.items()}
+
+    def hook(uc, address, size, user):
+        if address == NVN_GETPROC:
+            name_ptr = uc.reg_read(UC_ARM_REG_R1)
+            raw = bytes(uc.mem_read(name_ptr, 80))
+            name = raw.split(b"\0", 1)[0].decode("latin1")
+            uc.reg_write(UC_ARM_REG_R0, table.get(name, 0))
+            calls.append(("getProc", name, 0, 0))
+            return
+        name = addr_to_name.get(address)
+        if not name:
+            return
+        r0 = uc.reg_read(UC_ARM_REG_R0)
+        r1 = uc.reg_read(UC_ARM_REG_R1)
+        r2 = uc.reg_read(UC_ARM_REG_R2)
+        calls.append((name, r0, r1, r2))
+        if name == "nvnMemoryPoolInitialize":
+            uc.mem_write(r0, struct.pack("<Q", 0x1111))
+            uc.reg_write(UC_ARM_REG_R0, 1)
+        elif name == "nvnTextureInitialize":
+            uc.mem_write(r0, struct.pack("<Q", 0x2222))
+            uc.reg_write(UC_ARM_REG_R0, 1)
+    m.mu.hook_add(UC_HOOK_CODE, hook, begin=NVN_GETPROC, end=NVN_FN_BASE + 0x200)
+    m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000)
+    by_name = {c[0]: c for c in calls}
+    for name in names:
+        check(name in by_name, f"NVN calls {name}")
+    pool_builder = PLUGIN_BASE + sym["splash_pool_builder"]
+    tex_builder = PLUGIN_BASE + sym["splash_tex_builder"]
+    pixels = PLUGIN_BASE + sym["splash_image_pixels"]
+    check(by_name["nvnMemoryPoolBuilderSetStorage"][1] == pool_builder and
+          by_name["nvnMemoryPoolBuilderSetStorage"][2] == pixels and
+          by_name["nvnMemoryPoolBuilderSetStorage"][3] == 640 * 360 * 4,
+          "NVN memory pool built over the embedded RGBA image (640x360x4 bytes)")
+    check(by_name["nvnTextureBuilderSetFlags"][2] == 0x10,
+          "NVN texture is linear/dynamic")
+    check(by_name["nvnTextureBuilderSetSize2D"][2] == 640 and
+          by_name["nvnTextureBuilderSetSize2D"][3] == 360,
+          "NVN texture size is 640x360")
+    check(by_name["nvnTextureBuilderSetFormat"][2] == 0x25, "NVN texture format is RGBA8")
+    check(by_name["nvnTextureBuilderSetStride"][2] == 640 * 4, "NVN texture stride is 2560 bytes")
+    check(by_name["nvnTextureBuilderSetStorage"][2] == PLUGIN_BASE + sym["splash_pool_handle"] and
+          by_name["nvnTextureBuilderSetStorage"][3] == 0,
+          "NVN texture storage is bound to the embedded image memory pool")
+    check(m.read32(RECORD + REC_REG_CALLS) == 1, "forge_graphics_registerTexture called once")
+    check(m.read32(RECORD + REC_REG_TEX) == PLUGIN_BASE + sym["splash_tex_handle"],
+          "registerTexture gets the guest address of the NVNtexture object")
+    check(m.read32(RECORD + REC_REG_VIEW) == 0, "registerTexture uses the default texture view")
+    check(m.read32(PLUGIN_BASE + sym["splash_texture_id"]) == 0x55667788 and
+          m.read32(PLUGIN_BASE + sym["splash_texture_id"] + 4) == 0x11223344,
+          "registered ImTextureID stored for the overlay draw")
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 0 and
+          m.read32(RECORD + REC_CARRIER_REG) == 0,
+          "working direct registration never creates the ImGui carrier")
+
+
+def test_fallback_overlay():
+    m = Machine()
+    enable_skip_opening_overlay(m)
+    sym = m.sym
+    m.write32(RECORD + REC_REG_SUCCESS, 0)
+    m.call(PLUGIN_BASE + sym["forge_onNvnInit"], 0, 0, 0)
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 0,
+          "carrier is not created before the direct NVN path has failed")
+    m.set_title_state(0x07)
+    m.write32(PLUGIN_BASE + sym["g_title_object"], TITLE)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1,
+          "fallback still paints the full-screen fallback rect")
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 1,
+          "fallback creates one custom rect to obtain an ImGui texture")
+    check(m.read32(RECORD + REC_CARRIER_ATLAS_ARG) == FAKE_ATLAS,
+          "fallback operates on the newly created ImFontAtlas")
+    check(m.read32(RECORD + REC_CARRIER_DESTROY) == 1,
+          "carrier frees the atlas's original pixel buffer")
+    check(m.read32(RECORD + REC_CARRIER_STATUS) == 1,
+          "carrier pushes the changed ImTextureData fields once")
+    check(m.read32(RECORD + REC_CARRIER_TEX) == FAKE_TEXDATA,
+          "carrier changes the atlas texture's ImTextureData")
+    check(m.read32(RECORD + REC_CARRIER_WIDTH) == 640 and
+          m.read32(RECORD + REC_CARRIER_HEIGHT) == 360,
+          "carrier texture is 640x360")
+    check(m.read32(RECORD + REC_CARRIER_PIXELS) == ALLOC_BASE,
+          "carrier texture pixels are an ImGui-allocator buffer")
+    check(m.read32(RECORD + REC_CARRIER_ALLOC) == 1 and
+          m.read32(RECORD + REC_CARRIER_ALLOC_SIZE) == 640 * 360 * 4,
+          "carrier allocates its pixel buffer through igMemAlloc")
+    pixels = bytes(m.mu.mem_read(PLUGIN_BASE + sym["splash_image_pixels"], 640 * 360 * 4))
+    copied = bytes(m.mu.mem_read(ALLOC_BASE, 640 * 360 * 4))
+    check(pixels == copied, "carrier copies the embedded RGBA image into that buffer")
+    check(m.read32(RECORD + REC_CARRIER_FREE) == 0,
+          "carrier does not free the pixel buffer while ImGui owns it")
+    check(m.read32(RECORD + REC_CARRIER_STATUS_ARG) == 2,
+          "carrier texture asks the backend for creation")
+    check(m.read32(RECORD + REC_CARRIER_USE_COLORS) == 1,
+          "carrier texture declares color pixels")
+    check(m.read32(RECORD + REC_CARRIER_REG) == 1 and
+          m.read32(RECORD + REC_CARRIER_REG_ATLAS) == FAKE_ATLAS,
+          "carrier atlas is registered with ImGui")
+    check(m.read32(RECORD + REC_IMG_CALLS) == 1,
+          "fallback draws the carrier image through the overlay")
+    check(m.read32(RECORD + 0x198) == FAKE_TEXDATA and
+          m.read32(RECORD + 0x19c) == 0,
+          "AddImage references the ImTextureData mirror in _TexData")
+    check(m.read32(RECORD + 0x1a0) == 0 and m.read32(RECORD + 0x1a4) == 0,
+          "AddImage leaves _TexID empty; backend resolves TexData->TexID")
+    check(m.read32(RECORD + 0x1a8) == 0 and m.read32(RECORD + 0x1ac) == 0 and
+          m.read32(RECORD + 0x1b0) == 0x44A00000 and m.read32(RECORD + 0x1b4) == 0x44340000,
+          "carrier image is drawn full-screen")
+    check(m.read32(RECORD + 0x1f0) == 0x3F800000 and m.read32(RECORD + 0x1f4) == 0x3F800000 and
+          m.read32(RECORD + 0x1f8) == 0xFFFFFFFF,
+          "carrier image UVs and color are correct")
+    check(m.read32(RECORD + REC_RECT_ARGS + 20) == 0xFF5A1F0A,
+          "fallback rect uses the corrected navy color")
+
+    # Simulate the backend setting the uploaded texture's descriptor set.
+    m.write32(FAKE_TEXDATA + 16, 0x89ABCDEF)
+    m.write32(FAKE_TEXDATA + 20, 0x01234567)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 1,
+          "carrier atlas is created only once")
+    check(m.read32(RECORD + REC_IMG_CALLS) == 2,
+          "carrier image stays on the draw list on later frames")
+    check(m.read32(RECORD + 0x198) == FAKE_TEXDATA,
+          "later frames keep drawing the same registered texture data")
+
+
+def test_fallback_readonly():
+    m = Machine()
+    enable_skip_opening_overlay(m)
+    sym = m.sym
+    m.write32(RECORD + REC_REG_SUCCESS, 0)
+    m.write32(RECORD + REC_CARRIER_READONLY, 1)
+    m.call(PLUGIN_BASE + sym["forge_onNvnInit"], 0, 0, 0)
+    m.set_title_state(0x07)
+    m.write32(PLUGIN_BASE + sym["g_title_object"], TITLE)
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 1,
+          "read-only bridge still attempts the carrier once")
+    check(m.read32(RECORD + REC_CARRIER_REG) == 0,
+          "carrier is not registered when the bridge refuses its writes")
+    check(m.read32(RECORD + REC_CARRIER_FREE) == 1 and
+          m.read32(RECORD + REC_CARRIER_FREE_PTR) == ALLOC_BASE,
+          "carrier frees its igMemAlloc buffer when the bridge refuses it")
+    check(m.read32(RECORD + REC_IMG_CALLS) == 0,
+          "unverified carrier image is not drawn")
+    check(m.read32(RECORD + REC_RECT_CALLS) == 1,
+          "navy fallback remains when the carrier is unusable")
+    m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+    check(m.read32(RECORD + REC_CARRIER_RECT) == 1 and
+          m.read32(RECORD + REC_IMG_CALLS) == 0,
+          "failed carrier is not retried or drawn on later frames")
+
+
+def test_external_splash():
+    names = [
+        "nvnMemoryPoolBuilderSetDevice", "nvnMemoryPoolBuilderSetDefaults",
+        "nvnMemoryPoolBuilderSetStorage", "nvnMemoryPoolInitialize",
+        "nvnTextureBuilderSetDevice", "nvnTextureBuilderSetDefaults",
+        "nvnTextureBuilderSetFlags", "nvnTextureBuilderSetTarget",
+        "nvnTextureBuilderSetSize2D", "nvnTextureBuilderSetLevels",
+        "nvnTextureBuilderSetFormat", "nvnTextureBuilderSetSamples",
+        "nvnTextureBuilderSetStride", "nvnTextureBuilderSetStorage",
+        "nvnTextureInitialize",
+    ]
+    memalloc_got = next(off for off, name in dynamic_imports(ELF.read_bytes()).items()
+                        if name == "igMemAlloc")
+
+    def nvn_init_with_image(image, accept_index=1, register_success=True,
+                            file_names=("splash.png",), directory_open_ok=True,
+                            cache=None):
+        m = Machine()
+        enable_skip_opening_overlay(m)
+        sym = m.sym
+        if cache is None:
+            cache = {}
+        cache.setdefault("data", None)
+        cache.setdefault("writes", 0)
+        cache.setdefault("pixel_writes", 0)
+        cache.setdefault("pixel_reads", 0)
+        cache.setdefault("calls", [])
+        if not register_success:
+            m.write32(RECORD + REC_REG_SUCCESS, 0)
+        # The default test allocator always returns the same address. stb and
+        # libwebp keep several temporary buffers alive at once, so give these
+        # tests a bump allocator while leaving the other tests unchanged.
+        m.mu.mem_write(STUB_BUMP_ALLOC, asm(
+            "push {r4, r5, lr}\n"
+            "mov r4, r0\n"
+            f"movw r5, {lo16(RECORD + REC_EXT_BUMP)}\n"
+            f"movt r5, {hi16(RECORD + REC_EXT_BUMP)}\n"
+            "ldr r1, [r5]\n"
+            "cmp r1, #0\n"
+            "bne bump_have\n"
+            f"movw r1, {lo16(ALLOC_BASE)}\n"
+            f"movt r1, {hi16(ALLOC_BASE)}\n"
+            "bump_have:\n"
+            "mov r0, r1\n"
+            "add r1, r1, r4\n"
+            "add r1, r1, #7\n"
+            "bic r1, r1, #7\n"
+            "str r1, [r5]\n"
+            "pop {r4, r5, pc}", STUB_BUMP_ALLOC))
+        m.mu.mem_write(PLUGIN_BASE + memalloc_got, struct.pack("<I", STUB_BUMP_ALLOC))
+
+        if image is not None:
+            m.mu.mem_write(EXTIMAGE_BASE, image)
+            m.write32(RECORD + REC_EXT_IMAGE_SIZE, len(image))
+            m.write32(RECORD + REC_EXT_IMAGE_ADDR, EXTIMAGE_BASE)
+            m.write32(RECORD + REC_EXT_IMAGE_PRESENT, 1)
+            m.write32(RECORD + REC_EXT_ACCEPT_INDEX, accept_index)
+
+        entries = []
+        for name in file_names:
+            raw_name = name.encode("utf-8")
+            assert 0 < len(raw_name) < 0x300
+            entry = bytearray(0x310)
+            entry[:len(raw_name)] = raw_name
+            entry[0x304] = 1  # nn::fs::DirectoryEntryType::File
+            entry[0x308:0x310] = struct.pack("<q", 0)
+            entries.append(bytes(entry))
+        directory_calls = []
+
+        def dir_hook(uc, address, size, user):
+            if address == STUB_FS_OPEN_DIR:
+                out_handle = uc.reg_read(UC_ARM_REG_R0)
+                path_ptr = uc.reg_read(UC_ARM_REG_R1)
+                path = bytes(uc.mem_read(path_ptr, 64)).split(b"\0", 1)[0].decode("latin1")
+                directory_calls.append(("open", path))
+                if directory_open_ok and path == "app:/splash":
+                    uc.mem_write(out_handle, struct.pack("<I", 0x1234))
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+            elif address == STUB_FS_READ_DIR:
+                out_count = uc.reg_read(UC_ARM_REG_R0)
+                entries_ptr = uc.reg_read(UC_ARM_REG_R1)
+                for index, entry in enumerate(entries):
+                    uc.mem_write(entries_ptr + index * 0x310, entry)
+                uc.mem_write(out_count, struct.pack("<q", len(entries)))
+                directory_calls.append(("read", len(entries)))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif address == STUB_FS_CLOSE_DIR:
+                directory_calls.append(("close", uc.reg_read(UC_ARM_REG_R0)))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        def cache_io_hook(uc, address, size, user):
+            def cstr(ptr, cap=128):
+                return bytes(uc.mem_read(ptr, cap)).split(b"\0", 1)[0].decode("latin1")
+
+            if address == STUB_FS_MOUNT_SD:
+                cache["calls"].append(("mount", cstr(uc.reg_read(UC_ARM_REG_R0))))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_CREATE:
+                path = cstr(uc.reg_read(UC_ARM_REG_R0))
+                total = uc.reg_read(UC_ARM_REG_R2) | (uc.reg_read(UC_ARM_REG_R3) << 32)
+                cache["calls"].append(("create", path, total))
+                if path == SPLASH_CACHE_PATH and total > 0:
+                    cache["data"] = bytearray(total)
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_OPEN_SD:
+                out_handle = uc.reg_read(UC_ARM_REG_R0)
+                path = cstr(uc.reg_read(UC_ARM_REG_R1))
+                mode = uc.reg_read(UC_ARM_REG_R2)
+                cache["calls"].append(("sdk_open", path, mode))
+                if path == SPLASH_CACHE_PATH and mode == 2 and cache["data"] is not None:
+                    uc.mem_write(out_handle, struct.pack("<I", 0x5C))
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 2)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_WRITE:
+                sp = uc.reg_read(UC_ARM_REG_SP)
+                buf, count = struct.unpack("<II", uc.mem_read(sp, 8))
+                offset = uc.reg_read(UC_ARM_REG_R2) | (uc.reg_read(UC_ARM_REG_R3) << 32)
+                cache["calls"].append(("sdk_write", offset, count))
+                data = cache["data"]
+                if (uc.reg_read(UC_ARM_REG_R0) == 0x5C and data is not None and
+                        offset + count <= len(data)):
+                    data[offset:offset + count] = bytes(uc.mem_read(buf, count))
+                    cache["writes"] += 1
+                    if count == SPLASH_CACHE_BYTES:
+                        cache["pixel_writes"] += 1
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_CLOSE_SD:
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_OPEN:
+                path = cstr(uc.reg_read(UC_ARM_REG_R0))
+                if path.startswith("sdmc:"):
+                    cache["calls"].append(("forge_open", path))
+                    if path == SPLASH_CACHE_PATH and cache["data"] is not None:
+                        uc.mem_write(uc.reg_read(UC_ARM_REG_R2), struct.pack("<I", 0x5C))
+                        uc.reg_write(UC_ARM_REG_R0, 1)
+                    else:
+                        uc.reg_write(UC_ARM_REG_R0, 0)
+                    uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                    return
+            if address == STUB_FS_SIZE and uc.reg_read(UC_ARM_REG_R0) == 0x5C:
+                data = cache["data"]
+                if data is not None:
+                    uc.mem_write(uc.reg_read(UC_ARM_REG_R1), struct.pack("<q", len(data)))
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+            if address == STUB_FS_READ and uc.reg_read(UC_ARM_REG_R0) == 0x5C:
+                sp = uc.reg_read(UC_ARM_REG_SP)
+                buf, count = struct.unpack("<II", uc.mem_read(sp, 8))
+                offset = uc.reg_read(UC_ARM_REG_R2) | (uc.reg_read(UC_ARM_REG_R3) << 32)
+                data = cache["data"]
+                cache["calls"].append(("forge_read", offset, count))
+                if data is not None and offset + count <= len(data):
+                    uc.mem_write(buf, bytes(data[offset:offset + count]))
+                    if count == SPLASH_CACHE_BYTES:
+                        cache["pixel_reads"] += 1
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                return
+
+        table = {name: NVN_FN_BASE + 0x10 * i for i, name in enumerate(names)}
+        calls = []
+        for addr in [NVN_GETPROC] + list(table.values()):
+            m.mu.mem_write(addr, asm("bx lr", addr))
+        addr_to_name = {v: k for k, v in table.items()}
+
+        def hook(uc, address, size, user):
+            if address == NVN_GETPROC:
+                name_ptr = uc.reg_read(UC_ARM_REG_R1)
+                raw = bytes(uc.mem_read(name_ptr, 80))
+                name = raw.split(b"\0", 1)[0].decode("latin1")
+                uc.reg_write(UC_ARM_REG_R0, table.get(name, 0))
+                calls.append(("getProc", name, 0, 0))
+                return
+            name = addr_to_name.get(address)
+            if not name:
+                return
+            r0 = uc.reg_read(UC_ARM_REG_R0)
+            r1 = uc.reg_read(UC_ARM_REG_R1)
+            r2 = uc.reg_read(UC_ARM_REG_R2)
+            calls.append((name, r0, r1, r2))
+            if name == "nvnMemoryPoolInitialize":
+                uc.mem_write(r0, struct.pack("<Q", 0x1111))
+                uc.reg_write(UC_ARM_REG_R0, 1)
+            elif name == "nvnTextureInitialize":
+                uc.mem_write(r0, struct.pack("<Q", 0x2222))
+                uc.reg_write(UC_ARM_REG_R0, 1)
+
+        m.mu.hook_add(UC_HOOK_CODE, hook, begin=NVN_GETPROC, end=NVN_FN_BASE + 0x200)
+        m.mu.hook_add(UC_HOOK_CODE, dir_hook, begin=STUB_FS_OPEN_DIR,
+                      end=STUB_FS_CLOSE_DIR)
+        # Keep the two cache-hook ranges disjoint.  STUB_FS_CLOSE moved above
+        # the newer SDK write stub, so using it as the first range's end would
+        # overlap the mount/sdk range and invoke the mount handler twice.
+        m.mu.hook_add(UC_HOOK_CODE, cache_io_hook, begin=STUB_FS_OPEN,
+                      end=STUB_FS_READ)
+        m.mu.hook_add(UC_HOOK_CODE, cache_io_hook, begin=STUB_FS_MOUNT_SD,
+                      end=STUB_FS_WRITE + 4)
+        m.directory_calls = directory_calls
+        m.splash_cache = cache
+        # Covering the 640x360 canvas (230,400 bilinear pixels) is far more
+        # interpreted instructions than the normal lifecycle tests.
+        m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000,
+               count=200_000_000)
+        return m, {c[0]: c for c in calls}
+
+    def pixel(m, base, x, y):
+        return tuple(m.mu.mem_read(base + (y * 640 + x) * 4, 4))
+
+    for label, data, accept_index, kind, file_names in [
+        ("PNG", TEST_PNG, 1, "quadrants", ("任意截图",)),
+        ("WebP lossless", TEST_WEBP_LOSSLESS, 2, "quadrants",
+         ("first file", "second file")),
+        ("WebP lossy", TEST_WEBP_LOSSY, 1, "red", ("clip",)),
+        ("JPEG", TEST_JPG, 2, "red", ("photo-01", "holiday 2026")),
+        ("tall PNG", TEST_TALL_PNG, 1, "tall", ("tall")),
+    ]:
+        m, by_name = nvn_init_with_image(data, accept_index, file_names=file_names)
+        ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+        check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == ext,
+              f"external {label}: splash_pixels points at the decoded RGBA buffer")
+        check(by_name["nvnMemoryPoolBuilderSetStorage"][2] == ext and
+              by_name["nvnMemoryPoolBuilderSetStorage"][3] == 640 * 360 * 4,
+              f"external {label}: NVN texture is built over the decoded RGBA buffer")
+        check(m.read32(RECORD + REC_EXT_APP_OPENS) == accept_index,
+              f"external {label}: arbitrary-name scan reaches file {accept_index} in directory order")
+        check(("open", "app:/splash") in m.directory_calls and
+              ("read", len(file_names)) in m.directory_calls and
+              any(call[0] == "close" for call in m.directory_calls),
+              f"external {label}: dedicated app:/splash folder is read and closed")
+        check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
+              f"external {label}: app:/ image open does not look like a save probe")
+        if kind == "quadrants":
+            check(pixel(m, ext, 0, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 639, 0) == (0, 255, 0, 255) and
+                  pixel(m, ext, 0, 359) == (0, 0, 255, 255) and
+                  pixel(m, ext, 639, 359) == (255, 255, 0, 128),
+                  f"external {label}: square image fills 640x360 with center-cropped quadrant corners")
+            check(pixel(m, ext, 0, 180)[3] == 255 and
+                  pixel(m, ext, 639, 180)[3] > 0,
+                  f"external {label}: no transparent side bars remain")
+        elif kind == "tall":
+            check(pixel(m, ext, 0, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 639, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 0, 359) == (255, 0, 0, 255) and
+                  pixel(m, ext, 639, 359) == (255, 0, 0, 255) and
+                  pixel(m, ext, 320, 180) == (255, 0, 0, 255),
+                  f"external {label}: overlay result: center crop removes the top green and bottom blue rows and fills the canvas")
+        else:
+            center = pixel(m, ext, 320, 180)
+            check(center[3] == 255 and center[0] >= 250 and center[1] <= 5 and center[2] <= 5,
+                  f"external {label}: solid red fills the center of the canvas")
+            check(pixel(m, ext, 0, 0)[3] == 255 and
+                  pixel(m, ext, 639, 0)[3] == 255 and
+                  pixel(m, ext, 0, 359)[3] == 255 and
+                  pixel(m, ext, 639, 359)[3] == 255,
+                  f"external {label}: no transparent side bars remain")
+
+    m, by_name = nvn_init_with_image(
+        b"not an image", 1, file_names=("broken one", "broken two", "broken three"))
+    embedded = PLUGIN_BASE + m.sym["splash_image_pixels"]
+    check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == embedded and
+          by_name["nvnMemoryPoolBuilderSetStorage"][2] == embedded,
+          "external image failure falls back to the embedded splash")
+    check(m.read32(RECORD + REC_EXT_APP_OPENS) == 3,
+          "external image failure tries every file in directory order before fallback")
+    check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
+          "failed app:/ image probing does not touch the save-probe counters")
+
+    m, by_name = nvn_init_with_image(
+        TEST_PNG, file_names=("ignored",), directory_open_ok=False)
+    embedded = PLUGIN_BASE + m.sym["splash_image_pixels"]
+    check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == embedded and
+          m.read32(RECORD + REC_EXT_APP_OPENS) == 0 and
+          ("open", "app:/splash") in m.directory_calls,
+          "missing/unreadable app:/splash falls back to embedded without scanning another folder")
+
+    # This is the route the actual Android Forge 2.0.0 build takes:
+    # forge_graphics_registerTexture returns 0, so the overlay uses an ImGui
+    # texture carrier which must copy the externally decoded pixels.
+    m, by_name = nvn_init_with_image(TEST_PNG, register_success=False,
+                                     file_names=("carrier",))
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    check(m.read32(RECORD + REC_REG_CALLS) == 1 and
+          m.read32(RECORD + REC_CARRIER_RECT) == 0,
+          "external image + failed NVN registration waits for the ImGui carrier")
+    m.set_title_state(0x07)
+    m.write32(PLUGIN_BASE + m.sym["g_title_object"], TITLE)
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiFreeRender"], count=20_000_000)
+    carrier = m.read32(RECORD + REC_CARRIER_PIXELS)
+    check(carrier != 0 and m.read32(RECORD + REC_CARRIER_REG) == 1 and
+          m.read32(RECORD + REC_IMG_CALLS) == 1,
+          "external image + failed NVN registration registers and draws the carrier")
+    check(bytes(m.mu.mem_read(carrier, 640 * 360 * 4)) ==
+          bytes(m.mu.mem_read(ext, 640 * 360 * 4)),
+          "ImGui carrier copies the externally decoded 640x360 RGBA image")
+
+    # Persistent thumbnail cache: keyed by the original file's content
+    # (FNV-1a 32 + source size), never by its name.  A hit still reads and
+    # hashes the source but must not decode it or rewrite the cache.
+    cache = {}
+    m, _ = nvn_init_with_image(TEST_PNG, file_names=("photo",), cache=cache)
+    check(cache["data"] is not None and len(cache["data"]) == 28 + SPLASH_CACHE_BYTES and
+          cache["pixel_writes"] == 1,
+          "cache: first successful decode stores header and 640x360 thumbnail")
+    check(m.read32(RECORD + REC_SAVE_OPENS) == 0 and
+          m.read32(RECORD + REC_SAVE_MOUNTS) == 0,
+          "cache: thumbnail store uses app-private sdmc, never savedata")
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    cached_pixels = bytes(m.mu.mem_read(ext, SPLASH_CACHE_BYTES))
+    check(tuple(cached_pixels[:4]) == (255, 0, 0, 255),
+          "cache: stored thumbnail contains the decoded image pixels")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_PNG, file_names=("photo",), cache=cache)
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    check(cache["pixel_reads"] == 1 and cache["writes"] == cache_writes and
+          bytes(m.mu.mem_read(ext, SPLASH_CACHE_BYTES)) == cached_pixels,
+          "cache: unchanged content hits without decoding or rewriting")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_PNG, file_names=("renamed-photo",), cache=cache)
+    check(cache["pixel_reads"] == 1 and cache["writes"] == cache_writes,
+          "cache: same content under a different filename still hits")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_JPG, file_names=("photo",), cache=cache)
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    center = tuple(m.mu.mem_read(ext + (180 * 640 + 320) * 4, 4))
+    check(cache["pixel_reads"] == 0 and cache["writes"] > cache_writes and
+          center[3] == 255 and center[0] >= 250 and center[1] <= 5 and center[2] <= 5,
+          "cache: same filename with changed content misses, decodes and rewrites")
+
+    cache["pixel_reads"] = 0
+    cache_writes = cache["writes"]
+    m, _ = nvn_init_with_image(TEST_JPG, file_names=("another-name",), cache=cache)
+    check(cache["pixel_reads"] == 1 and cache["writes"] == cache_writes,
+          "cache: refreshed content hits under a different filename")
 
 
 def main():
@@ -2439,6 +3206,14 @@ def main():
     test_charselect_branch_detour()
     test_save_route()
     test_opening_no_fade()
+    test_overlay_option_gate()
+    test_overlay()
+    test_overlay_viewport_aspect()
+    test_overlay_opening()
+    test_nvn_init()
+    test_external_splash()
+    test_fallback_overlay()
+    test_fallback_readonly()
     m = Machine()
     # Full normal startup path through the preserved opening CG. The mod never
     # auto-skips 0x0F; simulate the player's A to skip the CG, then the title
