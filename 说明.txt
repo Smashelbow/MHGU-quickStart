@@ -1,0 +1,638 @@
+快速启动与秒读档（quickStart）v1.25（程序化确认 Character Select，不再模拟按 A）
+==================================================================================
+
+适用：MHGU Recomp 1.2.1（Android） / Forge 2.0.0 / 游戏 main v1.4.0
+插件文件：romfs\nativeNX\plugins\quick_start.nro
+插件显示名：Quick Start (Skip Boot & Fast Save Load)
+module id：MHGU.QuickStart.v26
+项目主页：https://github.com/Smashelbow/MHGU-quickStart
+
+本版变更（v1.25）
+----------------
+- 用户反馈：v1.24 已在实机成功（日志两次 Confirm pulse 后自动进入 Wycademy），
+  但仍是在模拟按键，不如直接调用带槽位参数的读档函数。继续逆向后的结论：
+  游戏没有可直接从插件调用的 `LoadSave(slot)` 公开入口；`system` 存档由标题/存档
+  UI 在状态机中异步读取，Character Select 的确认也是 UI 状态机的一部分。
+- v1.25 改为直接操作这个状态机，不再模拟按 A：
+  * 在 Character Select 列表 UI 的确认判断处新增第三个内层分支 hook：
+    main+0x3E2A4C（运行时 0x5E2A4C）的 `tst r5,#0x2000; beq 0x5E2C18`。
+    自动读档命中 helper=01、`title+0x3d == 唯一槽位` 时，插件只在这一帧强制走
+    原版确认分支（并置位该函数自己的局部 A 变量），不会修改 `system+0x6BFC`
+    或 `sFestaPad`。由游戏自己的 UI 校验槽位并打开“是否选择此角色？”提示框。
+  * 提示框是 UI manager 共享对象 8 `cUIOWindowDialog`（vtable 0x1978E54）。
+    插件通过 `*[main+0x1838BD8] -> manager+0x148 -> base+0x34 -> 对象[8]`
+    定位它，确认 vtable、状态 `+0x4C==2`、模式 `+0x50==1/4` 后直接写入
+    “是”的结果：`+0x54=1`、`+0x58=0x2000`、`+0x6C=0`、`+0x4C=3`。
+    Character Select UI 随后用原版 `0x85F270` 读取“是”，正常关闭提示框并执行
+    它自己的确认副作用，进入 helper 03/04。整个正常路径没有向输入掩码注入 A，
+    也没有按键脉冲和 20 帧等待。
+  * 日志前缀：
+    `auto-load single save: forcing Character Select confirm branch
+    (helper=01 row=00 slot=00; no key input)`；
+    `auto-load single save: answering Character Select prompt YES directly
+    (helper=01 row=00 slot=00; no key input)`。
+  * 内层 hook 安装失败时，仍保留 v1.24 的 Confirm 脉冲作为兜底；程序化路径若
+    90 帧内没有完成，也自动切回脉冲兜底并打印
+    `programmatic Character Select path timed out; falling back to key pulses`。
+  * v1.24 的 helper 03 错误注入仍然保持删除状态。
+- 本版不是把存档读取简化成一次函数调用：实际的角色/城镇数据装载和场景切换
+  仍由游戏完成，剩余耗时属于这部分真实加载。已去掉的是模拟 A 和提示框等待。
+- **没有角色数据时的安全行为保持不变**：存档文件存在但 0x28..0x2A 三个角色槽
+  标志全为 0 时 count=0，不自动打开 Continue、不进入 Character Select、不接触
+  提示框，正常停在主菜单；存档缺失/读取失败/大小不符也按 0 个存档处理。插件
+  只读存档，不写存档。
+- 离线 ARM 模拟测试改为 **279 项全部通过**（7 个入口 hook + 3 个内层分支
+  hook = 10 个）。新增第三个 detour 的未强制/强制/真实 A 分支断言，以及
+  “强制 Character Select 分支 + 直接写消息窗口 YES”全流程断言，确认输入掩码
+  全程为 0、提示框状态/结果/按键/选项字段正确、helper 进入 03/04 并到达 1D。
+
+v1.22 历史修改（本版继续包含）
+----------------------------
+- v1.21 实机新进程日志（2026-12-31 23:46:00 启动；185,825 字节，复制到本机
+  的 SHA-256 `fce028e8ca45e87ea320b353c46df5400a54702c5d42170da987bd007a366f40`）：
+  * 第 321 行已出现 `save_ui=00881f50`，说明 v1.21 的存档选择 UI 入口 hook
+    确实安装成功，游戏也已真正重启加载 v1.21。
+  * 424–427 行仍是 `save probe ... flags=01/00/00 last_played=0 count=1`、
+    `save route: one save in slot 0 ...`、`auto-Continue opened (state 11 -> 13,
+    single save auto-load armed)`。
+  * 新增的 `auto-load diag` 显示实际流程：`helper=00` → `helper=01 row=03` →
+    `helper=01 row=00` → `helper=03` → `helper=04` → `helper=08` → state 0x1D。
+    全程没有 `helper=05`，也没有 `auto-load single save: injecting Confirm`；
+    用户仍需在列表上手动按确认才进入 helper 03 的读取流程。
+- 结论：真正的存档槽列表是 0x13 Continue helper 0x87F9D8 的子状态 **1**，
+  `title+0x3d` 是列表当前行（槽位号；日志里从 3 初始值变成 0）；它不是
+  helper 子状态 5 调用的 0x881F50 UI。v1.21 挂错了入口，所以没有注入确认。
+- v1.22 修改：在 title update 的 auto-load 逻辑里，当
+  `auto_load_active && load_skip && 外层状态==0x13` 且 helper 子状态为 1、
+  `title+0x3d == save_first_slot`（列表游标已停在唯一有效存档槽）时：
+  * 把 `title+0x679` 仍写为该唯一槽位；
+  * 向 `system+0x6BFC` 临时加 Confirm (0x2000) 一次，让原版列表 handler 走
+    自己的确认路径进入 helper 03；该次 title update 结束后恢复玩家输入；
+  * 只在游标行等于唯一存档槽时注入，游标未到位（例如初始行 03）时不按确认；
+  * 只有启动时自动进入的这一次 Continue 生效；离开 0x13 或到达 0x1D 后
+    `auto_load_active` 清除，后续手动 Continue 不自动按键。多存档/无存档不启用。
+- 日志：首次在列表注入时输出
+  `boot: auto-load single save: injecting Confirm in save list (helper=01 row=00 slot=00)`。
+  原来的 `save_ui=00881f50` hook 和 helper 子状态 5 的旧判断保留为其他路径兜底，
+  但本机继续流程不经过它们。
+- 离线测试改为 **253 项全部通过**：新增“helper=01 且行等于唯一槽位时注入确认并
+  进入 helper 03、输入恢复、选中槽写入”“行不匹配不注入”“多存档列表不注入”等
+  断言；启动仍是 7 个函数入口 hook + 2 个内层分支 hook = 9 个。
+
+v1.21 历史修改（本版继续包含）
+-----------------------------
+- v1.20 实机日志（2026-12-31 23:24:18 启动；40,814 字节，SHA-256
+  `44fe5050ed9e85fa85b081164b1c850935e0313ca4af44f0d4cde442dbb79f6c`）确认：
+  * 挂载修复生效：`save probe system size=5159100 flags=01/00/00 last_played=0
+    count=1`，随后 `save route: one save in slot 0 -> skip Main Menu,
+    auto-Continue and auto-load`、`auto-Continue opened (state 11 -> 13,
+    single save auto-load armed)`。
+  * 但日志没有 `auto-load single save: injecting Confirm...`，只有手动选档后
+    的 `title sequence finished (state 1d, selected slot 00)`；说明旧的
+    “helper 子状态==5 且 UI 子状态在 0x03..0x0F”判断在实际菜单里没有命中。
+- v1.21 修改：直接在游戏共享的存档槽选择 UI 函数 main+0x881F50 入口安装
+  Forge 函数入口 hook（启动日志 `save_ui=00881f50`）。自动启动的单存档流程
+  仍先自动进入 0x13 Continue；每当这个 UI 函数在 Continue 中被调用、且
+  `auto_load_active` 仍有效时：
+  * 把 title+0x679（当前选中存档槽）写为唯一有效槽位；
+  * 在调用原版 UI 期间向 system+0x6BFC 临时加上 Confirm (0x2000)，
+    原版 UI 返回后立即恢复玩家输入；
+  * 不再依赖 helper 子状态或 title+0x3E 是否先到达某个猜测值，因此不会
+    因为 UI 初始子状态不同而停在手动选档。
+  到达 title 0x1D 或离开 Continue 后清除 `auto_load_active`，之后手动
+  Continue 完全恢复原版行为。
+- 旧的 helper 子状态判断保留为兜底：只有 main+0x881F50 校验或 hook 安装失败时
+  才启用；正常安装时不会走该路径。多存档/0 存档不会启用自动选档。
+- 临时诊断日志（用于确认实际状态）：`boot: auto-load diag outer=.. helper=..
+  inner=.. row=.. f49=.. slot=.. page=.. f42=.. menu=..`，只在自动读档模式
+  下方状态组合变化时输出；`single save: injecting Confirm ... (save UI helper=..
+  inner=..)` 现在由真正的 UI hook 输出。
+- 离线测试新增 UI hook 桩和兜底断言，改为 **245 项全部通过**（7 个游戏函数
+  hook + 2 个内层分支 hook）。
+
+v1.20 挂载修复（仍包含）
+-----------------------
+- 修复 v1.19 实机按 A 跳过片头后的崩溃：
+  * v1.19 日志在 `opening CG finished or skipped (state 0f -> 10)` 后、任何
+    `save probe` 行之前中止，结果为 `0035f202`（Switch 错误 2002-6905，
+    模块 Fs，NotMounted）。原因是存档探测直接打开 `savedata:/system`，但该路径
+    只有在 Forge 的存档挂载持有期间才可用；v1.19 漏了挂载。
+  * v1.20 在 0x10 第一次探测前先调用 `forge_fs_mountSaveData()`。挂载成功后
+    才只读打开/校验/读取 `savedata:/system`（失败再试 `system_backup`）；
+    无论打开、大小或读取成功与否，探测结束后都调用
+    `forge_fs_unmountSaveData()` 成对释放。
+  * 挂载失败时不尝试打开存档（避免 Fs NotMounted），按 0 个存档处理并留在
+    主菜单，日志为 `save probe failed (mount); treating as no saves`。
+  * 插件不写入任何存档数据；Forge 的 unmount 按其实现会调用游戏自己的
+    CommitSaveData，这是 Forge 规定的挂载配对方式。
+- 其余功能保持 v1.19：按存档数路由（0 存档→主菜单，1 存档→自动 Continue
+  并自动读取唯一槽，多存档→Continue 存档选择由玩家选）、CG 前覆盖层、CG 正常
+  播放、CAPCOM/健康提示/标题画面跳过、读档加速。
+- 新增 `forge_fs_mountSaveData` / `forge_fs_unmountSaveData` 两个导入；
+  v1.20 当时离线测试 240 项（v1.21 为 245 项；v1.22 为 253 项）。
+
+v1.19 新增存档路由（本版继续包含）
+--------------------------------
+- 新行为：在片头 CG 结束或被 A 跳过之后、进入 0x10 标题画面的这次 title update
+  中判断存档数量，并直接决定启动落点：
+  * 0 个存档：不打开 Continue，按原行为进入 0x11 主菜单；玩家自己选 New Game、
+    设置等。
+  * 1 个存档：不进主菜单，自动进入 0x13 Continue 并自动选中唯一的存档槽、开始
+    读取该存档，不需要玩家按 A 选 Continue 或选档。
+  * 多个存档：不进主菜单，直接进入 0x13 Continue 的存档选择界面，由玩家选择；
+    不替玩家选槽，也不注入确认。
+- 实现：
+  * 新增 Forge fs 导入 forge_fs_mountSaveData / unmountSaveData 以及
+    openFile / getFileSize / readFile / closeFile。在 0x10 第一次被处理时
+    先挂载 savedata，再只读打开 `savedata:/system`（失败再试
+    `savedata:/system_backup`），确认文件大小为 5,159,100 字节，读文件头 0x2C 字节；
+    0x28..0x2A 是三个“存档槽使用”字节（0=空，非 0=有存档），0x2B 是上次游玩槽。
+    插件不写入存档；探测结束用 `forge_fs_unmountSaveData()` 与挂载配对。
+    挂载失败、打开/大小/读取失败时都保守按 0 个存档处理并写日志。
+  * 0x11 的 Continue 选择仍由原版 title_update 完成。新增第二个 Forge interior
+    hook：main+0x67D44C（原指令 `cmp r0,#1` / `bne 0x87D7FC`）。强制时
+    title_skip.S 的 `title_continue_branch_detour` 把 title+0x60D 设为 1（Continue）
+    并跳入原版 confirm 路径 0x87D454；不强制时精确复现原 cmp/bne。原版 0x11
+    handler 仍执行自己的 GUI/过渡——只是状态不会停在主菜单。
+  * 为不出现主菜单的一帧，0x10 的 confirm 更新返回后，插件在同一 detour 中再调用
+    一次原版 title_update（期间保持 boot_skip 和 fade 加速）。若菜单尚未就绪，
+    保持 pending 并在后续 title update 重试；成功进入 0x13 才关闭 boot_skip 并
+    启用单存档自动读档。该内层 hook 安装失败时退回在 0x11 临时注入 Confirm 选
+    Continue（仅兜底）。
+  * 单存档自动读档（v1.21 已改为接管存档选择 UI 入口）：v1.19/v1.20 曾尝试
+    在 0x13 Continue helper 0x87F9D8 的子状态 5、且 UI title+0x3E 在
+    0x03..0x0F 时写 title+0x679 并临时注入 Confirm；v1.20 实机没有命中该条件。
+    v1.21 改为 hook main+0x881F50 入口，每次该 UI 运行时设置唯一槽位并注入
+    Confirm；仅启动自动进入的这一次 Continue 生效。UI hook 不可用时才退回旧的
+    helper/子状态判断。标题结束/离开 Continue 后清除，后续手动 Continue 不再
+    自动选档或自动确认。
+  * 0x0F CG、0x10 标题画面（v1.18 的程序化确认）、0x0E 健康提示、0x06 CAPCOM、
+    覆盖层时机、过渡回调、pose/音频/计时加速全部保留。
+- 日志验证点：
+  * 存档探测：`save probe <system|system_backup> size=... flags=../../.. last_played=.. count=..`，
+    随后 `save route: no saves -> Main Menu` /
+    `save route: one save in slot N -> skip Main Menu, auto-Continue and auto-load` /
+    `save route: N saves -> skip Main Menu, open Continue save selection`。
+  * 单存档：`auto-Continue opened (state 11 -> 13, single save auto-load armed)`，
+    之后 `auto-load single save: injecting Confirm for slot N (save UI helper=.. inner=.. sel=.. page=..)`
+    与 `auto-load single save: title sequence finished (state 1d, selected slot N)`。
+  * 多存档：有 `save route: N saves ...` 和 `auto-Continue opened (state 11 -> 13)`，
+    但不会出现 `auto-load single save` 日志。
+  * 若 `save probe failed`，插件保守留在主菜单。挂载失败的日志是
+    `save probe failed (mount); treating as no saves`；挂载成功但打开/大小/
+    读取失败时是 `save probe failed (system/system_backup open, size or read)`。
+    请把该行及周围日志发给作者。
+
+v1.18 修复（仍包含）
+------------------
+- v1.17 实机日志（22:15 启动，用户确认 CG 已正常显示）确认：
+  * 0x0F 真正播放 movie06（CG）；玩家按 A 跳过或 CG 结束后进入 0x10。
+  * 在 0x0F -> 0x10 的同一帧，插件既在 0x10 开始显示覆盖层，又临时注入 Confirm
+    把 0x10 标题画面送进 0x11。所以用户看到的“点完片头后闪一下”同时包含：
+    (1) 新注册的覆盖层图片；(2) 游戏自带的标题画面被临时按键跳过。并不是 A 跳过
+    CG，也不只是二者之一。
+  * 用户要求：如果是覆盖图，改到片头之前的黑屏时期覆盖；如果是游戏自带的标题，
+    不要模拟按键，直接程序跳过。
+- v1.18 修改：
+  * 覆盖层显示时机改为：boot_skip 为真且标题外层状态还没到 0x0F（CG）时，从第一次
+    可以绘制的帧起覆盖片头前的启动/加载黑屏；一旦进入 0x0F 立即隐藏，CG、标题画面
+    0x10 和主菜单 0x11 都不再显示覆盖层，主菜单后也不再保留 3 帧。旧 Forge 的
+    ImGui 载体纹理因此在启动早期第一次需要覆盖时创建，而不是等到 CG 结束。
+  * 0x10 标题画面不再临时注入 Confirm。新增对 0x10 handler 内层输入分支的 Forge
+    interior hook（main+0x67BBEC，原指令 `tst r5,r6` / `beq 0x87D384` 两个字）：
+    每次 0x10 的 title update 先设标记；原版 handler 完成标题 UI 初始化后到达该
+    分支，title_skip.S 里的裸汇编 detour 直接跳到原版 confirm 路径 0x87BBF4，不再
+    检查输入位。原版 confirm 路径里的 GUI/影片请求和过渡设置仍照常执行；该次
+    update 结束立即清标记。整个过程不注入、不屏蔽任何输入，0x10 看到的始终是玩家
+    真实输入。
+  * 内层 hook 在 forge_onInit 时校验两条指令后安装。若安装失败（例如运行环境不支持
+    interior hook），才退回旧的“0x10 临时注入 Confirm”兜底，保证启动不会卡住；正常
+    安装时不会走这个兜底。
+  * 0x0F CG 仍完全不改；CAPCOM 0x06 和替代启动提示 0x0B 仍只在当次 update 临时注入
+    Confirm；0x0E 健康提示仍通过强制 helper 收尾子状态 8 跳过；短暂 fade transition
+    完成回调与 Continue 读档加速保留。
+- 历史修正（v1.17 已做）：v1.10–v1.16 曾把 0x0E 当作“片头影片”，并在 0x0F 自动
+  Confirm，因而把真正位于 0x0F 的 CG 跳过/遮住。v1.18 也已替换 v1.17 的“CG 后
+  覆盖层”和“0x10 临时 Confirm”两处做法。
+- 如果表现仍不符，请把新日志中 `[quick-start] boot:` 与 `[quick-start] splash:` 行
+  发我；重点看 `title screen skipped programmatically (state 10 -> 11, no key input)`、
+  `overlay picture shown during the pre-opening black screen`、`opening CG reached`
+  以及是否出现 `title confirm branch hook failed` / `unexpected title confirm branch`。
+
+v1.9 修正（仍包含）
+------------------
+- 修正 v1.8 的启动底色：ImGui 的 ImU32 是 ABGR，v1.8 的 0xFF0A1F5A 实际是
+  RGB #5A1F0A（暗橙红）；v1.9 改用 0xFF5A1F0A，即正确的深蓝 #0A1F5A。
+- 这台 Android 设备所装的 Forge 2.0.0 把 forge_graphics_registerTexture 做成了
+  永远返回 0 的占位实现（日志会写 "this port's overlay can't show an NVN texture
+  yet (0 returned)"）。v1.9 增加了自动回退：用 Forge 已导出的 cimgui 1.92
+  ImFontAtlas / ImTextureData 接口注册一张独立 ImGui 纹理来显示图片；支持
+  registerTexture 的较新 Forge 仍走直接 NVN 纹理注册。
+- 仍然完全不碰任何游戏资源（不覆盖 ARC、贴图、GUI）。内置图片为 640x360 RGBA，
+  921,600 字节，直接嵌在 NRO 的 .data 段。
+
+效果
+----
+- 启动时 CAPCOM 标志（0x06）会自动跳过，不需要按 A；随后健康提示（0x0E）自动
+  跳过，不显示也不需要按 A；接着进入开场 CG（0x0F）。CG 不会自动跳过：不按 A
+  就正常播放，按 A 由原版 handler 跳过。CG 结束后标题画面（0x10）由程序直接走原版
+  的确认分支进入主菜单（0x11），不再往输入里注入确认键；无需再按 A。
+- CG 结束后（0x10 的 title update 内）插件读取存档槽数量并自动路由：
+  * 0 个存档：留在 0x11 主菜单，玩家自己新游戏或打开设置。
+  * 1 个存档：跳过主菜单，自动进入 Continue 并自动选择/读取唯一存档。
+  * 多个存档：跳过主菜单，直接进入 Continue 的存档选择画面，由玩家选择槽位。
+- 覆盖层在片头之前的黑屏时期显示：从第一次可以绘制起（包括标题对象尚未建立的
+  启动/加载阶段），到标题状态进入开场 CG（0x0F）前为止，显示裁好的蓝底 MHGU logo
+  （无褐色外框、无 PRESS A、无版权年份）。进入 0x0F 后立即隐藏；CG、标题画面
+  （0x10）和主菜单（0x11）期间都不显示，主菜单后也不再保留。
+- 在旧 Forge 上，启动早期第一次有需要显示覆盖层时才准备 ImGui 回退载体纹理；若贴图
+  创建失败，则只画深蓝底（不再是橙红或黑屏），对应日志会写明原因。
+- Continue 读档加速保留：单存档时自动选中唯一槽位，多存档时玩家自己选；载入时
+  仍跳过摆 pose、288 帧计时、读档过渡淡入淡出和音频淡出等待（等 0x6DF270 轮询）。
+- .research\quick-start-src\title_preview.png 是内置启动图的同源 1280x720 预览图，
+  不参与加载，也不在 mod 目录中。
+
+功能细节
+--------
+1) 启动与开场：
+   标题状态机 main+0x67B544（运行时 0x87B544）的 title+4 低字节是外层状态，
+   bits 8-15 是 helper 的子状态。根据 title+0x47 的取值，0x07 之后可以直接进入
+   0x0E，也可以先经过 0x08/0x0A/0x0B 的启动提示再进入 0x0E。
+   - 0x05/0x06 是 CAPCOM 启动标志：0x05 建立界面，0x06 原版要求 Confirm（0x2000）
+     或 0x1000000 被按住，然后调用 0x85F118 清理并进入 0x07。boot_skip 期间插件在
+     0x06 临时注入 Confirm 0x2000，orig 返回后恢复玩家输入；玩家不需要按 A。界面
+     由 0x05 建立，最多只会在这一帧显示，随后 0x06 就完成清理。
+   - 0x0B 是另一条启动提示路径：0x08/0x0A 建立界面，0x0B 要求 120 单位计时走完并
+     按住 Confirm。boot_skip 期间插件清零 title+0x68 并临时注入 Confirm，orig 返回
+     后恢复输入，因此它也会立即自动推进。
+   - 0x0E（helper 0x87ED84）是健康提示/预等待，使用 title GUI 3，不是 CG。插件在
+     调用原版前把 helper 子状态强制为收尾的 8：helper 关闭 GUI3 并返回完成，标题
+     随即进入 0x0F。健康提示不会打开或显示；这里不保留任何计时器、不注入也不屏蔽
+     输入，也不调用 GUI3 的影片请求函数。
+   - 0x0F（helper 0x87EFC8）才是开场 CG：它使用 title+0x6c 的 CG 播放器和 title+5
+     子阶段，并自己处理 A 跳过。boot_skip 期间插件完全不改 0x0F：不注入 Confirm、
+     不改 title+0x68、不改 system+0x6BFC。不按 A 时 CG 正常播放；按 A 时真实输入
+     直接交给原版 handler，由它跳到 0x10。
+   - 0x10 是 CG 之后的标题画面（Press A）。boot_skip 期间，title_update 入口先
+     设 title_force_confirm_path=1；原版 handler 先建好标题 UI，执行到内层指令
+     0x87BBEC（`tst r5,r6; beq 0x87D384`）时被 Forge interior hook 转到
+     title_skip.S。detour 看到标记非 0 就跳过 tst/beq、直接 `bx` 原版 confirm
+     路径 0x87BBF4；原版随即设状态 0x11 并执行正常的 GUI/影片请求与过渡设置。
+     若标记为 0，detour 原样执行 `tst r5,r6`，不按确认时跳 0x87D384，按了确认
+     则进入 0x87BBF4，和原版逻辑一致。该次 update 返回后插件立即清标记。
+     全程不修改输入；到达 0x11 后关闭 boot_skip。
+   - 存档路由（v1.19，v1.20 修挂载）：outer==0x10 第一次被处理时，probe_save_slots
+     先调用 `forge_fs_mountSaveData()`，成功后通过 Forge fs 只读打开
+     `savedata:/system`（失败则 system_backup），要求大小 5,159,100，读 0x2C 字节
+     头部，按 0x28..0x2A 三个槽位字节统计数量；结束调用
+     `forge_fs_unmountSaveData()`。插件不写入任何存档数据；Forge 的卸载实现会
+     执行 CommitSaveData。挂载失败直接按 0 个存档处理（不打开文件）。
+     * 0 个：title screen 的 confirm 分支正常进入 0x11 主菜单，结束 boot_skip。
+     * ≥1 个：title screen confirm 进入 0x11 后，插件在同一 detour 中立即再调用
+       一次原版 title_update；第二个内层 hook（0x87D44C）把 title+0x60D 设为 1
+       （Continue）并强制原版 confirm 分支，状态在渲染前变成 0x13。期间保持
+       boot_skip 以继续加速过渡；若 0x11 handler 尚未走到该分支，则保持 pending
+       并在后续 update 重试。到达 0x13 后关闭 boot_skip 并启用 auto_load_active
+       （仅 1 个存档时）。
+     * 1 个（v1.25 程序化）：真正的存档槽列表是 0x13 Continue helper 0x87F9D8
+       的子状态 1，title+0x3d 是列表当前行/槽位号（实机日志：helper=01、row 从
+       03 变成 00）。在 `auto_load_active && load_skip && 外层状态==0x13`、
+       helper 子状态为 1 且 title+0x3d == save_first_slot 时：
+       - 把 title+0x679 设为唯一槽位；
+       - 第三个内层 hook（main+0x3E2A4C）强制 Character Select 列表 UI 自己的
+         确认分支，并置位它局部的 A 变量；不修改 system+0x6BFC / sFestaPad；
+       - 该分支由原版校验槽位后打开“是否选择此角色？”提示框（共享对象 8
+         cUIOWindowDialog，vtable 0x1978E54）；
+       - 下一帧插件直接写提示框的“是”结果：+0x54=1、+0x58=0x2000、+0x6C=0、
+         +0x4C=3；原版 Character Select UI 用 0x85F270 读取结果后自行关闭提示框
+         并执行确认副作用；
+       - helper 离开子状态 1 后停止，由原版进入 helper 03/04 读取。行号不匹配
+         （如初始 03）时不强制、不写提示框。
+       - 内层 hook 未安装或程序化路径 90 帧内未完成时，切回 v1.24 的
+         Confirm 脉冲兜底（按下/释放 20 帧周期，最多 12 次）。
+       标题结束/离开 Continue 后清除 auto_load_active，后续手动 Continue 不再
+       自动选档。多存档时不进入此逻辑。v1.23 曾误把 helper 03 当成提示框并在
+       那里注入，实机已证实错误，v1.24 删除了该注入，v1.25 继续保持删除。
+     * v1.21 的共享存档选择 UI main+0x881F50 入口 hook（save_ui）和旧 helper
+       子状态 5 / title+0x3E 0x03..0x0F 判断继续保留作为其他路径的兜底；本机
+       Continue 列表路径不经过 helper 5，实机不会触发它们。
+   - 淡入淡出：boot_skip 期间 fade-busy 调用原版；插件 hook 共享 fade transition
+     update（main+0x739578），对忙的过渡把 elapsed 设为 duration 并置状态 bit4，
+     再调用原版 update。原版完成分支随即把当前色设为目标色（不插值），并执行它
+     注册的完成回调；所以提示/GUI/影片的切换仍按原版收尾。Continue 读档阶段仍由
+     fade-busy 直接返回 0 加速。
+   - 启动时只有 0x06/0x0B 的该次 update 会被临时加上 Confirm，orig 返回后立刻恢复
+     玩家原始输入；0x10 正常走上面的程序化分支，不注入按键。其余状态（包括 0x0F
+     的 CG）都不改写输入。启动期间没有任何 Confirm 屏蔽逻辑。
+2) 黑屏覆盖图：
+   boot_skip 为真，且标题对象尚未建立、或标题当前外层状态小于 0x0F（CG）时绘制：
+   即覆盖片头前的启动/加载黑屏。进入 0x0F 后不再绘制，标题画面 0x10、主菜单 0x11
+   和主菜单之后也都不绘制。
+   在 forge_onImGuiFreeRender 中取主视口 Size，先 AddRectFilled 铺深蓝，再 AddImage
+   全屏画内置图片；没有主菜单后的宽限帧。
+3) 读档加速：
+   - Continue 进入标题状态 0x13 后启用 load_skip；单存档按上面的存档路由自动
+     选中唯一槽位并临时注入 Confirm，多存档则不注入、由玩家自己选择。
+   - 淡入淡出查询 main+0x5F85FC：load_skip 期间返回 0 加速读档；boot_skip 期间
+     调用原版（由 transition update hook 让过渡瞬间完成）。
+   - 标题计时器 title+0x68 在 Continue 期间每帧清零。
+   - 猎人 pose 启动 main+0x6877E4：Continue 0x13 快速模式下空操作并清计时器。
+   - pose 完成标志 main+0x950BCC（player+0x4B0）：Continue 0x13 时返回 1。
+   - 音频淡出等待 main+0x4DF270：Continue 0x13 且 sound+0x1B56==1 时清标志、
+     调用游戏自己的清理 0x6DD588(sound) 并返回 1。
+   - 标题 0x1D 结束后保留约 1200 个更新的宽限；Continue 开始后最多 3600 个更新；
+     退回主菜单（0x11/0x10/0x0F/0x12）立即关闭。标题结束后两个 pose hook 和
+     音频 hook 都恢复调用原函数。
+
+实现方式（7 个游戏函数 hook + 3 个内层分支 hook + 2 个 Forge 覆盖层回调）
+------------------------------------------------------------------------
+游戏 hook：main+0x67B544（标题状态机/开场）、main+0x5F85FC（fade-busy 查询）、
+main+0x739578（共享 fade transition update）、main+0x6877E4（pose 启动）、
+main+0x950BCC（pose 完成标志）、main+0x4DF270（声音淡出等待）、
+main+0x881F50（单存档自动选档用共享存档选择 UI）；均在
+forge_onInit 时校验前两条指令，不匹配则不安装对应功能。清理函数
+main+0x4DD588 也做指令校验。
+内层分支 hook（v1.18）：main+0x67BBEC 的两条指令 `tst r5,r6`（0xE1150006）和
+`beq 0x87D384`（0x0A0005E3）。forge_hook_create 会按 Forge 的 interior hook
+方式替换这两条字（两个 `ldr pc` 字）并把 title_update 转为解释执行；detour 在
+title_skip.S，是纯整数裸汇编尾跳，不返回、不改 title_update 的栈帧；未强制时
+精确复现原 tst/beq。该 hook 安装失败时记录警告并退回 0x10 临时 Confirm。
+第二个内层分支 hook（v1.19）：main+0x67D44C 的两条指令 `cmp r0,#1`（0xE3500001）
+和 `bne 0x87D7FC`（0x1A0000E9）；detour 为 title_skip.S 的
+title_continue_branch_detour。强制时它把 title+0x60D 写 1 并跳 0x87D454；未强制
+时复现原 cmp/bne。它只在插件要自动打开 Continue 的 title update 中被设标记，
+原版菜单逻辑不变。该 hook 安装失败时记录警告并退回在 0x11 临时注入 Confirm。
+第三个内层分支 hook（v1.25）：Character Select 存档列表 UI 中的
+main+0x3E2A4C/runtime 0x5E2A4C，两条指令 `tst r5,#0x2000`（0xE3150A02）和
+`beq 0x5E2C18`（0x0A000070）；detour 为 title_skip.S 的
+charselect_confirm_branch_detour。强制时只置位该函数的局部 r5 A 变量并跳
+0x5E2A54 走游戏自己的确认分支；未强制时复现原 tst/beq。该 hook 只在自动读档
+的 helper=01 且行等于唯一槽位时设标记，不修改任何全局输入掩码。安装失败时
+记录警告并退回 v1.24 的 Confirm 脉冲。
+
+开场瞬间切换的实现（v1.13 起）：
+  hook main+0x739578（运行时地址；共享 fade transition update）。boot_skip 期间，
+  在调用原函数之前，若 [transition+0x60]&1（busy），把 [transition+0x5c] 设成
+  [transition+0x58]（elapsed=duration），并给状态字节置 bit4（到达目标）。原函数
+  的完成分支（0x739660）随即把 +0x54 目标色写到 +0x3c..+0x48 当前色、在 +0x61
+  非 0 时调用 vtable+0x40 完成回调，并在目标 alpha 为 0 时清 +0x0c 的 0x800。
+  这样过渡在第一次 update 时就直接跳到目标色，同时保留游戏自己的 GUI/提示/影片
+  收尾回调。fade-busy（0x5F85FC）在 boot_skip 期间返回原版值：状态机最多多等约
+  一个更新帧来让过渡完成，不会出现 30 帧的渐变。旧版“每帧把过渡对象强行清成
+  透明/完成”的做法会跳过完成回调，已弃用。
+
+启动图的两种显示路径：
+A. 直接注册（用于支持该 API 的较新 Forge）：
+   forge_onNvnInit(getProcAddress, device, queue) 通过 nvnDeviceGetProcAddress
+   取得 nvnMemoryPoolBuilder* / nvnTextureBuilder* / nvnTextureInitialize 等
+   15 个 NVN 函数，用插件 .data 段的内置图建立线性 RGBA8 NVN 纹理
+   （640x360，flags=0x10，format=0x25，stride=2560，levels=1，samples=1），
+   再调用 forge_graphics_registerTexture(&splash_tex_handle, NULL) 得到 64 位
+   ImTextureID，在 AddImage 中使用该 ID。若成功，日志出现
+   "splash: overlay texture registered"。
+
+B. 旧 Forge 的回退（v1.9 新增；本机这版 Forge 用这条）：
+   若 A 的 NVN 初始化任一环节失败，或 registerTexture 返回 0，则在下一次需要绘制
+   覆盖图的 forge_onImGuiFreeRender 时（现在是启动早期开始覆盖黑屏，不再是 CG 后）：
+   - 调用 ImFontAtlas_ImFontAtlas() 新建一个私有 ImFontAtlas（无字体，仅作载体）；
+   - 调用 ImFontAtlas_AddCustomRect(atlas,1,1,NULL)，让图集建立一张
+     ImTextureData（初始 512x128），并从图集的 TexData 字段（guest 偏移 +48）
+     取得它的镜像地址；
+   - 用 igMemAlloc(640*360*4) 分配像素缓冲（Forge 把 igMemAlloc/igMemFree 接到
+     游戏的 malloc/free，与 ImGui 释放纹理像素时使用的分配器相同），把内置图
+     按字拷贝进去；
+   - 调用 ImTextureData_DestroyPixels() 释放图集原来的 512x128 像素缓冲，把
+     ImTextureData 的 Width/Height 改为 640/360、Pixels 指向新缓冲、填充
+     UsedRect/UpdateRect，UseColors=1；
+   - 通过 ImTextureData_SetStatus(tex, 2 /*WantCreate*/) 把这个 ImTextureData
+     的改动推回 Forge 的 host 侧（该 thunk 会先把 guest 镜像字段 push 回 host）；
+   - 读回 Width/Height/Pixels 验证。如果这版 Forge 的桥把 Pixels/Width/Height
+     标成只读（较新的桥是这样，但那种版本的 registerTexture 通常可用），就
+     放弃这次回退并 igMemFree 掉缓冲，不注册也不绘制；
+   - 验证通过后 igRegisterFontAtlas(atlas) 把图集注册进当前 ImGui 上下文。
+     ImGui 在帧末把该图集的纹理放进 PlatformIO.Textures，Forge 的 Vulkan
+     ImGui 后端会按 WantCreate 创建并上传纹理（640x360 RGBA8）。
+   - 绘制时 AddImage 的 ImTextureRef._TexData 指向该 ImTextureData，_TexID 留 0；
+     后端在渲染时会取 _TexData->TexID（上传成功后设置的 Vulkan 描述符集）。
+   该回退只创建一次；图片显示期间不重试、不重建。ImGui 退出销毁图集时，会用它
+   的 free 回调释放 igMemAlloc 得到的像素缓冲，生命周期匹配。
+
+forge_onImGuiFreeRender 的绘制 ABI：
+   Forge cimgui 桥是 softfp，ImVec2 的 x/y 走 r1/r2 等核心寄存器或栈上的 u32
+   位模式；插件把浮点参数按 u32 IEEE 位模式传入，整个 ELF 无 VFP/NEON 指令。
+   ImDrawList_AddImage 的 16 字节 ImTextureRef 被拍平为：
+     r2=_TexData, r3=padding, STK0=_TexID_lo, STK1=_TexID_hi；
+   随后 STK2..9 是 p_min/p_max/uv_min/uv_max，STK10 是颜色。直接路径用
+   _TexData=0 + _TexID=64 位 tag；回退路径用 _TexData=载体镜像 + _TexID=0。
+
+日志关键字
+----------
+本机旧 Forge 上会先看到（这是 Forge 占位实现的固定提示，属预期）：
+  [forge] [WARN] forge_graphics_registerTexture: this port's overlay can't show
+                 an NVN texture yet (0 returned)
+  [quick-start] splash: forge_graphics_registerTexture failed
+紧接着回退成功时应出现：
+  [quick-start] splash: fallback ImGui texture carrier registered (640x360 RGBA8,
+                 texdata=........)
+  [quick-start] splash: overlay picture shown during the pre-opening black screen
+较新 Forge 直接注册成功时应出现：
+  [quick-start] splash: overlay texture registered (640x360, RGBA8, id=........)
+  [quick-start] splash: overlay picture shown during the pre-opening black screen
+其它启动/读档日志：
+  [quick-start] installed: title=... fade=... transition=... title_skip=0087bbec title_continue=0087d44c save_ui=00881f50 charselect_step=005e2a4c pose_skip=1 sound_skip=1
+                 （title_skip / title_continue / charselect_step 非 0 表示对应内层
+                    hook 已安装；save_ui 是 0x881F50 的旧入口 hook。0 表示未安装、
+                    将走各自兜底。v1.25 的 charselect_step 非 0 时自动读档正常路径
+                    完全不用 Confirm 脉冲）
+  [quick-start] boot: CAPCOM startup logo auto-skipped (state 06 -> 07)
+                 （0x06 临时 Confirm；原版 handler 清理 CAPCOM 标志界面后进入 0x07）
+  [quick-start] boot: startup health notice seen (state 0b, timer=42f00000); auto-Confirm armed
+                 （启动提示的原始 timer 位型；随后计时器会被清零）
+  [quick-start] boot: startup health notice auto-advanced (state 0b -> 0e)
+                 （插件临时 Confirm + 清计时器，提示立即送走）
+  [quick-start] boot: startup health notice advanced by player (state 0b -> 0e)
+                 （玩家自己按住了 A 时出现）
+  [quick-start] boot: health notice skipped (state 0e -> 0f)
+                 （0x0E helper 被强制为收尾子状态 8，关闭 GUI3 后进入 CG 状态）
+  [quick-start] boot: opening CG reached (state 0f); auto-Confirm disabled, original A-skip active
+                 （进入 CG；插件不注入 Confirm、不改计时器、不改输入）
+  [quick-start] boot: opening CG finished or skipped (state 0f -> 10)
+                 （CG 正常播放完，或玩家按 A 由原版 handler 跳过）
+  [quick-start] boot: title screen skipped programmatically (state 10 -> 11, no key input)
+                 （原版 confirm 分支被程序强制；没有向 system+0x6BFC 注入 Confirm）
+  [quick-start] boot: title screen advanced by fallback Confirm (state 10 -> 11)
+                 （仅当 title_skip 内层 hook 安装失败时出现）
+  [quick-start] boot: save probe system size=5159100 flags=00/01/00 last_played=1 count=1
+                 （先挂载 savedata，再只读保存文件头部；flags 是三个槽位，
+                  last_played 是 0x2B；探测结束已卸载）
+  [quick-start] boot: save route: one save in slot 1 -> skip Main Menu, auto-Continue and auto-load
+                 （另外两种：`no saves -> Main Menu`、
+                  `N saves -> skip Main Menu, open Continue save selection`）
+  [quick-start] boot: auto-Continue opened (state 11 -> 13, single save auto-load armed)
+                 （0x11 在同一帧被原版 Continue 分支送入 0x13；多存档时没有
+                  “single save auto-load armed” 后缀）
+  [quick-start] boot: auto-load single save: forcing Character Select confirm branch (helper=01 row=00 slot=00; no key input)
+                 （v1.25 正常路径：内层 hook 强制 Character Select 列表 UI 自己
+                    的确认分支；没有修改 system+0x6BFC / sFestaPad）
+  [quick-start] boot: auto-load single save: answering Character Select prompt YES directly (helper=01 row=00 slot=00; no key input)
+                 （v1.25 正常路径：直接写 cUIOWindowDialog 的“是”结果；
+                    随后原版 UI 自己关闭提示框并进入 helper 03/04）
+  [quick-start] boot: auto-load single save: injecting Confirm in save list (helper=01 row=00 slot=00)
+                 （v1.24 旧脉冲；仅在 charselect_step hook 安装失败时作为兜底出现）
+  [quick-start] boot: auto-load single save: Confirm pulse 2 in save list (helper=01 row=00 slot=00)
+                 （v1.24 旧脉冲的后续次数；只在兜底路径出现，最多 12 次）
+  [quick-start] boot: auto-load single save: programmatic Character Select path timed out; falling back to key pulses
+                 （程序化路径 90 帧内未完成时的兜底切换；出现后按旧脉冲继续）
+                 （v1.23 的 `injecting Confirm in load confirmation` 行已删除）
+  [quick-start] boot: auto-load single save: injecting Confirm for slot 1 (save UI helper=05 inner=03 sel=01 page=00)
+                 （仅在 helper 5 + 0x881F50 UI 这个旧路径被走到的兜底情况下出现；
+                    helper/inner 是当时的实际子状态）
+  [quick-start] boot: auto-load single save: UI sub-state 03
+  [quick-start] boot: auto-load single save: load phase reached (helper=.. inner=10 sel=01)
+  [quick-start] boot: auto-load single save: title sequence finished (state 1d, selected slot 01)
+                 （单存档自动读档结束；多存档/无存档不会出现 auto-load 行）
+  [quick-start] boot: auto-load diag outer=13 helper=.. inner=.. row=.. f49=.. slot=.. page=.. f42=.. menu=01
+                 （v1.21 临时状态诊断；自动读档模式下状态组合变化时输出，用于核对
+                   实际 helper/UI 子状态）
+  [quick-start] boot: Main Menu reached (state 11)
+                 （仅 0 存档或探测失败时出现；有存档时被 auto-Continue 取代）
+  [quick-start] boot: save probe failed (system/system_backup open, size or read); treating as no saves
+                 （挂载成功但打开/大小/读取失败；仍会卸载，保守留在主菜单）
+  [quick-start] boot: save probe failed (mount); treating as no saves
+                 （Forge 挂载失败，不会调用 openFile，保守留在主菜单）
+  [quick-start] boot: auto-Continue immediate attempt stayed in state 11; retrying on the next title update
+                 （主菜单当时尚未就绪；后续 update 会重试，成功才离开 boot_skip）
+  [quick-start] Continue opened: fast save-load transitions armed
+  [quick-start] save load: hunter pose animation and pose wait skipped
+  [quick-start] save load: audio fade wait skipped (cleanup called)
+  [quick-start] save load: title sequence finished; final fades skipped
+  [quick-start] save-load fast mode ended (...)
+  CG 播放期间不会出现 `auto-Confirm on title screen (state 0f)`、`A-skip locked`
+  或 `opening movie skipped` 这类旧版日志；片头 CG 的 `[movie]` 行由游戏/HLE 自己输出。
+回退或无图时的失败日志：
+  [quick-start] splash: no NVN getProcAddress/device; overlay picture disabled
+  [quick-start] splash: NVN texture functions unavailable; overlay picture disabled
+  [quick-start] splash: nvnMemoryPoolInitialize failed / nvnTextureInitialize failed
+  [quick-start] splash: ImFontAtlas_ImFontAtlas failed /
+                 ImFontAtlas_AddCustomRect failed /
+                 carrier atlas has no texture data /
+                 igMemAlloc(921600) failed /
+                 ImGui carrier texture is read-only on this Forge build;
+                 overlay picture disabled
+  任何情况下只要覆盖层还在工作，至少会有深蓝底；失败不会崩溃，不影响读档加速。
+
+兼容性 / 注意
+-------------
+- v1.25 需要 Forge 2.0.0（forge_onNvnInit / forge_onImGuiFreeRender / cimgui
+  ImDrawList 与 ImGui 1.92 的 ImFontAtlas/ImTextureData 接口，以及
+  forge_fs_mountSaveData / unmountSaveData / openFile / getFileSize / readFile /
+  closeFile 保存文件读取接口）。本机这版
+  Android Forge 2.0.0 的 registerTexture 是占位实现，插件会自动使用回退。
+- 标题画面的程序化跳过使用 Forge 的“函数内地址 hook”（interior hook，替换
+  title_update 内的两条指令并把该函数转为解释执行）。本机 Forge 支持该用法；
+  如果日志里 `title_skip=0` 或出现 `title confirm branch hook failed`，插件会
+  自动退回旧的 0x10 临时 Confirm 方式，仍能进入主菜单。
+- 自动打开 Continue 使用第二个 interior hook（`title_continue`）。本机 Forge
+  支持在同一个函数里安装多个 interior hook；日志里 `title_continue=0087d44c`
+  表示成功。若 `title_continue=0` 或出现 `title Continue branch hook failed`，
+  插件会在 0x11 临时注入 Confirm 选 Continue（仍会自动离开主菜单）。
+- v1.22 的单存档自动选档由 0x13 Continue helper 0x87F9D8 的子状态 1（真正的
+  存档槽列表）完成：当 title+0x3d 的当前行等于唯一有效槽位、`auto_load_active`
+  有效时，临时注入 Confirm 让原版列表 handler 进入读取流程。该路径不依赖
+  `save_ui` hook。旧的 `save_ui`（main+0x881F50）和 helper 5 判断只保留作
+  其他 Continue 路径的兜底；其失败不会阻止 v1.22 的存档列表自动确认。
+- 若改用支持 registerTexture 的较新 Forge / 端口版本，插件会自动走直接注册，
+  不碰字体图集。回退路径针对本机这版 bridge 的 guest 结构布局；若新版本 Forge
+  的布局不同，回退的读回检查会判定失败并放弃（此时较新版本应已走直接路径）。
+- CAPCOM 标志（0x06）和健康提示（0x0E）会自动跳过；健康提示不会显示。随后进入
+  开场 CG（0x0F），插件不会自动跳过它：不按 A 时 CG 正常播放，按 A 时由原版
+  handler 跳过。CG 结束后标题画面（0x10）通过原版 handler 自己的确认分支处理；
+  随后按存档数量路由：0 存档留在主菜单（0x11），1 存档自动进入 Continue 并自动
+  选中/读取唯一槽位，多存档自动进入 Continue 的存档选择界面但不替玩家选档。
+  0x0B 的另一条启动提示路径也会自动推进。没有为图片或开场添加人为等待。
+- 启动提示到片头、片头内部以及片头到标题的过渡都没有渐变（瞬间切到目标色）；如果
+  影片本身的画面内容带有渐变，那是视频内容，不是游戏的过渡效果。
+- 不改动存档内容，不改动任何 ARC / 贴图 / GUI 资源文件；mod 目录只有 NRO 与本说明。
+- 不向游戏内菜单、New Game 或后续手动 Continue 自动选择存档。仅在启动自动进入
+  Continue 且恰好只有 1 个存档时，插件才会把唯一有效槽位设到 title+0x679，并在
+  存档选择 UI 期间临时向 system+0x6BFC 注入 Confirm；多存档时不选槽、不注入确认。
+  自动读档离开 Continue 后该模式清除，后续手动 Continue 恢复为玩家自己选档。
+  启动时的其他临时 Confirm 只用于 CAPCOM 标志 0x06、另一条启动提示 0x0B，以及
+  内层 hook 不可用时的 0x10/0x11 兜底；均在 update 结束后恢复玩家真实输入。
+  健康提示 0x0E、CG 0x0F 和正常安装时的标题画面 0x10 不注入、不屏蔽输入。
+- 存档槽探测只读保存文件（插件不写入）；按 Forge API 在探测前挂载、结束后成对
+  卸载（该卸载会执行游戏自己的 CommitSaveData）。挂载失败、读取失败、文件大小
+  不是 5,159,100 字节或 Forge fs 接口不可用时，按 0 个存档处理并留在主菜单，
+  不会写坏或改动存档内容。
+- 存档文件存在但 0x28..0x2A 三个槽位标志全为 0（没有角色数据）时按 count=0
+  处理：不会自动打开 Continue、不会向列表或确认框注入按键，正常进入 0x11 主菜单，
+  玩家可自己选择 New Game；不需要删除存档来测试。
+- 覆盖层图片在 Forge 的 ImGui 层绘制；若 Forge 菜单/覆盖层被其它 mod 禁用或崩溃，
+  图片也不会出现。旧 Forge 上若启动早期贴图尚未准备好，会先显示深蓝底，准备好后
+  再显示图片；进入 CG（0x0F）后立即停止覆盖。
+- 若日志出现 “unexpected title update” / “unexpected fade function” /
+  “unexpected transition routine” / “unexpected title confirm branch” /
+  “unexpected title Continue branch” /
+  “unexpected pose routine” /
+  “unexpected pose-wait function” /
+  “unexpected sound-fade function”，说明游戏版本不匹配（插件按 main v1.4.0 的
+  指令校验），对应功能不会强制运行以免崩溃。
+- 健康提示和开场影片是游戏原版内容；Monster Hunter 及相关素材版权归 Capcom 所有，
+  本 mod 为非官方粉丝作品。
+
+安装 / 卸载
+-----------
+把整个 quickStart 文件夹放到游戏 mods 目录即可（与其它 mod 并存）。
+卸载时删除 mods\quickStart 文件夹，或把文件夹名改为 _quickStart 以禁用。
+完全退出并重开游戏后生效。如果启动时开场或蓝底图片表现不符合预期，请把日志中
+所有含 `[quick-start]` 的行（特别是 `boot:` 与 `splash:`）发给作者排查。
+
+构建信息
+--------
+NRO 大小：954,368 字节（含内置 640x360 RGBA 启动图片 921,600 字节）
+NRO SHA-256：82e014c36d05810e039990b4494da80034b669bf7d2459d4eb3a56504ea8b0ea
+module id：MHGU.QuickStart.v26
+导入（21 个，均来自本机 Forge 2.0.0）：
+  forge_log、forge_graphics_registerTexture、igGetMainViewport、
+  igGetForegroundDrawList_Nil、ImDrawList_AddRectFilled、ImDrawList_AddImage、
+  ImFontAtlas_ImFontAtlas、ImFontAtlas_AddCustomRect、
+  ImTextureData_DestroyPixels、ImTextureData_SetStatus、igRegisterFontAtlas、
+  igMemAlloc、igMemFree、forge_mem_getMainTextAddr、forge_hook_create、
+  forge_fs_mountSaveData、forge_fs_openFile、forge_fs_getFileSize、forge_fs_readFile、
+  forge_fs_closeFile、forge_fs_unmountSaveData
+源码、离线测试和说明源文件：.research\quick-start-src\
+离线 ARM 模拟测试：279 项断言全部通过（7 个游戏函数 hook + 3 个内层分支 hook；
+0x06 CAPCOM 标志得到临时 Confirm 并由原版 handler 清理进入 0x07，玩家输入恢复；
+0x0E 健康提示通过强制 helper 收尾子状态 8 跳过、不注入 Confirm、不修改计时器；
+0x0F CG 不自动确认、不注入/屏蔽输入、不改计时器，玩家 A 经原版 handler 跳到
+0x10；0x10 标题画面由程序化分支跳过（输入掩码里没有 Confirm），原版 handler
+仍运行；三个内层 detour 分别验证未强制/强制的原 cmp/tst/beq 分支，第二个还验证
+强制时把 title+0x60D 写成 1，第三个验证未按 A/真实 A/强制时进入 Character Select
+确认路径且强制时只置局部 A 变量；存档探测桩验证无角色/0 存档→主菜单（不进 Continue、
+不注入确认）、1 个槽位存档→同帧自动 Continue、多存档→自动 Continue 但不选槽
+不注入 Confirm、探测失败→主菜单
+兜底；v1.21 的存档选择 UI 入口桩验证自动读档时向唯一槽位写入 title+0x679、
+UI 看到临时 Confirm 0x2000、返回后输入恢复，UI hook 不可用时旧 helper 条件兜底
+仍能选槽/注入；v1.22 的存档列表桩验证 helper=01 且 title+0x3d 等于唯一槽位时
+注入 Confirm、槽位写入，行不匹配和多存档不注入；v1.24 的脉冲兜底桩继续验证
+第一次脉冲打开提示框、整帧恢复、释放 20 帧后第二次脉冲进入 helper 03/04；
+v1.25 的程序化桩验证强制 Character Select 分支、输入掩码全程为 0、直接写消息窗口
+YES 的 vtable/状态/结果/按键/选项、原版 helper 进入 03/04 并到达 1D；
+无角色存档时不进入 Continue、不注入确认、停在主菜单；
+v1.20 挂载桩验证先 mount 再打开、
+读取后 unmount、打开失败仍 unmount，以及 mount 失败时不调用 open、不额外
+unmount 且留在主菜单；自动读档离开 Continue 后不再重复；0x0B
+启动提示计时清零并立即自动进入 0x0E；过渡
+update 加速到目标色并执行完成回调、透明/
+不透明目标与 idle 过渡行为、boot 结束后不再加速；覆盖层在启动黑屏（含标题对象
+尚未建立的阶段）、0x06、0x07、0x0E 时显示，进入 0x0F CG 后隐藏，0x10/0x11 不再
+显示且无主菜单宽限帧；boot 期间 fade-busy 调用原版，
+Continue 期间仍绕过；
+读档 pose/音频/超时；
+直接注册路径的 15 个 NVN 调用与纹理参数；旧 Forge 回退路径：ImFontAtlas 创建、
+自定义矩形、igMemAlloc 921600 字节、图片逐字拷贝、ImTextureData 字段推回、
+只读桥拒绝时不注册不绘制并释放缓冲、注册后每帧用 _TexData 全屏绘制，进入 CG
+后停止）。
+另做了桌面 ImGui 1.92 实验（imgui_carrier_test.cpp）：把同样用 AddCustomRect
+建立的图集纹理 640x360 覆盖为自有像素并注册后，确认它出现在 dd->Textures，
+绘制命令的 GetTexID() 能通过 _TexData->TexID 解析，连续多帧保留，退出销毁正常。

@@ -57,8 +57,8 @@ def elf_to_nro(elf: bytes) -> bytes:
     writable_size = segments[-1][3]
     bss_size = page_aligned(writable_size) - locations[-1]
     struct.pack_into("<4sIII6III", image, 0x10, b"NRO0", 0, len(image), 0, *locations, bss_size, 0)
-    # Module id of the v1.9 artifact tested on Android (plugin version v10).
-    image[0x40:0x60] = b"MHGU.QuickStart.v10".ljust(32, b"\0")
+    # This is the v1.25 release (plugin module id v26).
+    image[0x40:0x60] = b"MHGU.QuickStart.v26".ljust(32, b"\0")
     return bytes(image)
 
 
@@ -86,6 +86,7 @@ def build() -> None:
         obj_c = BUILD / "quick_start.o"
         obj_s = BUILD / "nro_start.o"
         obj_splash = BUILD / "splash_image.o"
+        obj_skip = BUILD / "title_skip.o"
         common = ["--target=arm-freestanding-eabi", "-mcpu=cortex_a57", "-marm"]
         subprocess.run([
             tool, "cc", *common, "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
@@ -102,12 +103,15 @@ def build() -> None:
         subprocess.run([tool, "cc", *common, "-I", str(PROJECT), "-g0", "-c",
                         str(SOURCE / "splash_image.S"), "-o", str(obj_splash)],
                        check=True, cwd=PROJECT)
+        subprocess.run([tool, "cc", *common, "-g0", "-c",
+                        str(SOURCE / "title_skip.S"), "-o", str(obj_skip)],
+                       check=True, cwd=PROJECT)
         subprocess.run([
             tool, "ld.lld", "-m", "armelf", "-T", str(SOURCE / "nro.ld"),
             "-shared", "--gc-sections", "--hash-style=both",
             "--version-script=" + str(SOURCE / "exports.map"),
             "--build-id=none", "-z", "noexecstack", "-z", "max-page-size=0x1000",
-            str(obj_s), str(obj_splash), str(obj_c), "-o", str(elf),
+            str(obj_s), str(obj_splash), str(obj_skip), str(obj_c), "-o", str(elf),
         ], check=True, cwd=PROJECT)
     else:
         subprocess.run([
@@ -119,6 +123,7 @@ def build() -> None:
             "-fvisibility=hidden", "-nostdlib", "-shared", "-I", str(PROJECT),
             "-Wall", "-Wextra", "-Werror",
             str(SOURCE / "quick_start.c"), str(SOURCE / "nro_start.S"), str(SOURCE / "splash_image.S"),
+            str(SOURCE / "title_skip.S"),
             "-Wl,-T," + str(SOURCE / "nro.ld"), "-Wl,--hash-style=both",
             "-Wl,--version-script=" + str(SOURCE / "exports.map"),
             "-Wl,--build-id=none", "-Wl,-z,noexecstack", "-Wl,-init,init,-fini,fini",
