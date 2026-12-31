@@ -2273,6 +2273,48 @@ def test_overlay():
           "overlay is not shown after the CG or on the Main Menu (no linger)")
 
 
+def test_overlay_viewport_aspect():
+    def float_bits(value):
+        return struct.unpack("<I", struct.pack("<f", value))[0]
+
+    def bit_float(bits):
+        return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+    # The texture is 16:9.  A narrower or wider viewport must receive a
+    # center-cropped UV rectangle, while the destination stays the full
+    # viewport so there are no bars.  The visible UV aspect must equal the
+    # viewport aspect exactly (within float precision), which is what proves
+    # the on-screen image is not stretched.
+    for label, width, height, expected in [
+        ("tablet 3040x1904", 3040, 1904,
+         (3104 / 60928, 0.0, 57824 / 60928, 1.0)),
+        ("ultrawide 2560x1080", 2560, 1080,
+         (0.0, 5760 / 46080, 1.0, 40320 / 46080)),
+    ]:
+        m = Machine()
+        sym = m.sym
+        m.write32(RECORD + 0x310, float_bits(width))
+        m.write32(RECORD + 0x314, float_bits(height))
+        m.write32(PLUGIN_BASE + sym["splash_texture_id"], 0x55667788)
+        m.write32(PLUGIN_BASE + sym["splash_texture_id"] + 4, 0x11223344)
+        m.call(PLUGIN_BASE + sym["forge_onImGuiFreeRender"])
+        check(m.read32(RECORD + REC_IMG_CALLS) == 1 and
+              m.read32(RECORD + 0x1a8) == 0 and m.read32(RECORD + 0x1ac) == 0 and
+              m.read32(RECORD + 0x1b0) == float_bits(width) and
+              m.read32(RECORD + 0x1b4) == float_bits(height),
+              f"overlay {label}: image destination still covers the full viewport")
+        got = (bit_float(m.read32(RECORD + 0x1b8)),
+               bit_float(m.read32(RECORD + 0x1bc)),
+               bit_float(m.read32(RECORD + 0x1f0)),
+               bit_float(m.read32(RECORD + 0x1f4)))
+        check(all(abs(a - b) < 1e-6 for a, b in zip(got, expected)),
+              f"overlay {label}: UV rectangle is center-cropped for the viewport")
+        u0, v0, u1, v1 = got
+        visible_aspect = (u1 - u0) * 640.0 / ((v1 - v0) * 360.0)
+        check(abs(visible_aspect - width / height) < 1e-5,
+              f"overlay {label}: visible image aspect matches the viewport (no stretch)")
+
+
 def test_overlay_opening():
     pre = Machine()
     pre.set_title_state(0x07)
@@ -2712,6 +2754,7 @@ def main():
     test_save_route()
     test_opening_no_fade()
     test_overlay()
+    test_overlay_viewport_aspect()
     test_overlay_opening()
     test_nvn_init()
     test_external_splash()

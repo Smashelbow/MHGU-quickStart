@@ -1427,12 +1427,105 @@ EXPORT void forge_onNvnInit(u32 get_proc_addr, u32 device, u32 queue)
         splash_create_texture(get_proc_addr, device);
 }
 
+/* Convert a positive finite IEEE-754 float (a viewport pixel dimension) to an
+ * integer.  The plugin uses raw float words everywhere because Forge runs it
+ * in an integer-only interpreter. */
+static u32 qs_viewport_dimension(u32 bits)
+{
+    u32 exp = (bits >> 23) & 0xFFu;
+    u32 mant;
+    u32 shift;
+
+    if (exp == 0xFFu || (bits >> 31) != 0u || exp < 127u)
+        return 0u;
+    shift = exp - 127u;
+    if (shift >= 24u)
+        return 0xFFFFFFFFu; /* not a realistic viewport size */
+    mant = 0x800000u | (bits & 0x7FFFFFu);
+    if (shift >= 23u)
+        return mant << (shift - 23u);
+    return mant >> (23u - shift);
+}
+
+/* Return the IEEE-754 bits for numerator/denominator (0 <= ratio < 1) using
+ * only integer operations.  The 32-bit fractional value is accurate to about
+ * 24 significant bits, more than enough for a texture UV coordinate. */
+static u32 qs_ratio_as_float_bits(u32 numerator, u32 denominator)
+{
+    u32 quotient = 0u;
+    u32 remainder = numerator;
+    u32 i;
+    u32 highest;
+    u32 mantissa;
+
+    if (denominator == 0u || numerator == 0u)
+        return 0u;
+    if (numerator >= denominator)
+        return 0x3F800000u;
+
+    for (i = 0u; i < 32u; ++i) {
+        remainder <<= 1;
+        quotient <<= 1;
+        if (remainder >= denominator) {
+            remainder -= denominator;
+            quotient |= 1u;
+        }
+    }
+    if (quotient == 0u)
+        return 0u;
+
+    highest = 31u;
+    while (highest > 0u && (quotient & (1u << highest)) == 0u)
+        --highest;
+    if (highest >= 23u)
+        mantissa = (quotient >> (highest - 23u)) & 0x7FFFFFu;
+    else
+        mantissa = (quotient << (23u - highest)) & 0x7FFFFFu;
+    return ((highest + 95u) << 23u) | mantissa;
+}
+
+/* The texture is 640x360 (16:9).  A device viewport can have another aspect
+ * ratio; stretching the whole texture to that viewport would distort it.
+ * Instead, crop the texture's UV rectangle centrally so that the visible
+ * source aspect matches the viewport exactly.  The destination stays the full
+ * viewport, so there are no bars. */
+static void qs_splash_viewport_uv(u32 width_bits, u32 height_bits,
+                                  u32 *u0, u32 *v0, u32 *u1, u32 *v1)
+{
+    u32 width = qs_viewport_dimension(width_bits);
+    u32 height = qs_viewport_dimension(height_bits);
+
+    *u0 = 0u;
+    *v0 = 0u;
+    *u1 = 0x3F800000u;
+    *v1 = 0x3F800000u;
+    if (width < 2u || height < 2u)
+        return;
+
+    if ((u64)width * 9u < (u64)height * 16u) {
+        /* Narrower than 16:9: keep full height and crop left/right. */
+        u32 a = height * 16u;
+        u32 b = width * 9u;
+        u32 den = height * 32u;
+        *u0 = qs_ratio_as_float_bits(a - b, den);
+        *u1 = qs_ratio_as_float_bits(a + b, den);
+    } else if ((u64)width * 9u > (u64)height * 16u) {
+        /* Wider than 16:9: keep full width and crop top/bottom. */
+        u32 a = width * 9u;
+        u32 b = height * 16u;
+        u32 den = width * 18u;
+        *v0 = qs_ratio_as_float_bits(a - b, den);
+        *v1 = qs_ratio_as_float_bits(a + b, den);
+    }
+}
+
 EXPORT void forge_onImGuiFreeRender(void)
 {
     /* Cover the black startup/loading screen before the opening CG. */
     bool show = boot_before_cg();
     u32 wbits = 0x44A00000u; /* 1280.0f */
     u32 hbits = 0x44340000u; /* 720.0f */
+    u32 uv0x = 0u, uv0y = 0u, uv1x = 0x3F800000u, uv1y = 0x3F800000u;
     u8 *vp;
     void *dl;
 
@@ -1455,6 +1548,7 @@ EXPORT void forge_onImGuiFreeRender(void)
             hbits = vh;
         }
     }
+    qs_splash_viewport_uv(wbits, hbits, &uv0x, &uv0y, &uv1x, &uv1y);
     dl = igGetForegroundDrawList_Nil();
     if (!dl)
         return;
@@ -1466,13 +1560,13 @@ EXPORT void forge_onImGuiFreeRender(void)
         ImDrawList_AddImage(dl, 0u, 0u, 0u,
                             (u32)splash_texture_id, (u32)(splash_texture_id >> 32),
                             0u, 0u, wbits, hbits,
-                            0u, 0u, 0x3F800000u, 0x3F800000u, 0xFFFFFFFFu);
+                            uv0x, uv0y, uv1x, uv1y, 0xFFFFFFFFu);
     } else if (splash_carrier_texdata) {
         /* ImTextureRef = { _TexData = carrier, _TexID = 0 }. The backend
          * resolves the uploaded descriptor set through TexData->TexID. */
         ImDrawList_AddImage(dl, 0u, splash_carrier_texdata, 0u, 0u, 0u,
                             0u, 0u, wbits, hbits,
-                            0u, 0u, 0x3F800000u, 0x3F800000u, 0xFFFFFFFFu);
+                            uv0x, uv0y, uv1x, uv1y, 0xFFFFFFFFu);
     }
 }
 

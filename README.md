@@ -4,10 +4,11 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 跳过启动展示、在启动黑屏上显示启动图、自动进入主菜单，并加速 Continue 读档。
 v1.25 把单存档自动读档从“模拟按 A”改成直接操作游戏自己的 Character Select UI 状态机；
 v1.26 起支持外部启动图；v1.28 把图片集中到 mod 内专用的 `romfs/splash` 文件夹，
-文件名任意，按目录枚举顺序取第一张可用图片，并以铺满后居中裁切的方式显示。
+文件名任意，按目录枚举顺序取第一张可用图片；v1.29 修正非 16:9 屏幕上的拉伸问题，
+最终按设备视口的实际宽高比居中裁切铺满。
 
 - 项目名：**MHGU-quickStart**；mod / 安装文件夹名：**quickStart**
-- 当前版本：**v1.28**（module id `MHGU.QuickStart.v29`）
+- 当前版本：**v1.29**（module id `MHGU.QuickStart.v30`）
 - 目标游戏：MHGU **1.4.0**（Android 版 MHGU Recomp **1.2.1** 实机环境）
 - 插件接口：Forge **2.0.0**
 - 本仓库不包含游戏本体、ROM 或密钥，需自备正版游戏。
@@ -16,17 +17,17 @@ v1.26 起支持外部启动图；v1.28 把图片集中到 mod 内专用的 `romf
 
 > 非官方粉丝作品，与 Capcom 没有任何关联。Monster Hunter 名称、logo 及游戏素材版权归 Capcom 所有。
 
-## v1.28 功能
+## v1.29 功能
 
 | 功能 | 行为 |
 |---|---|
 | 跳过启动展示 | CAPCOM 标志与健康提示自动送走；标题画面 `0x10` 用内层分支 hook 直接进主菜单，不注入 Confirm；开场 CG 保留，玩家可按 A 跳过 |
-| 启动覆盖图 | 默认在启动黑屏期间用 Forge 覆盖层绘制内置 640×360 RGBA 的蓝底 MHGU logo；v1.28 从 mod 的 `romfs/splash/` 里按目录顺序取第一张可解码图片，铺满 640×360 后居中裁切 |
+| 启动覆盖图 | 默认在启动黑屏期间用 Forge 覆盖层绘制内置 640×360 RGBA 的蓝底 MHGU logo；v1.29 从 mod 的 `romfs/splash/` 里按目录顺序取第一张可解码图片，再按实际屏幕宽高比居中裁切铺满（不拉伸） |
 | 零按键自动读档 | 仅当存档头部显示 **恰好 1 个角色槽** 时启用：自动 Continue、自动选中唯一槽位；Character Select 的确认分支由内层 hook 强制进入，随后直接给消息窗口写入“是”的结果，不再向输入掩码注入 A，也没有 20 帧一次、最多 12 次的按键脉冲 |
 | 无角色/多角色安全 | 0 个角色：留在主菜单自己选 New Game；多个角色：自动进入 Continue，但存档槽选择完全留给玩家；两种情况都不自动确认 |
 | Continue 读档加速 | 跳过摆 pose、288 帧计时、读档过渡淡入淡出和音频淡出等待，之后仍由游戏完成真正的角色/场景读取 |
 
-## v1.28 新增：专用 splash 文件夹，任意文件名，铺满裁切
+## v1.29 新增：专用 splash 文件夹，任意文件名，按屏幕比例裁切
 
 不需要桌面工具、不需要转 raw、不需要重新编译。在 mod 里使用专用的 `romfs/splash`
 文件夹（没有就新建），把图片直接放在里面：
@@ -50,9 +51,10 @@ Forge 2.0.0 会把 mod 的 `romfs` 层叠到游戏 RomFS 上；插件启动时�
   游戏返回的目录枚举顺序（不排序）逐个尝试普通文件，取第一张能读取并成功解码的
   图片；第一项打不开、不是图片或损坏时会继续下一项。多个有效图片同时存在时，
   用哪张由文件系统的目录顺序决定。每个文件夹最多检查前 256 个目录项。
-- **铺满裁切**：保持比例放大到覆盖整个 640×360（16:9），再居中裁掉超出的左右或
-  上下部分；不留透明边/黑边，不拉伸。方图会裁上下，比 16:9 更宽的图会裁左右；
-  正好 16:9 的图不裁。源图自身的透明像素保留，但插件不添加补边。
+- **按屏幕比例裁切**：先以 640×360（16:9）的内部纹理做铺满裁切，绘制时再按
+  设备视口的实际宽高比从纹理中心裁切。屏幕比 16:9 窄（例如本机 3040×1904，
+  约 1.597:1）时再裁左右，比 16:9 宽时再裁上下；最终整个视口铺满，图像像素宽高比
+  与屏幕一致，不留透明边/黑边，也不拉伸。源图自身的透明像素保留，但插件不添加补边。
 - **限制**：文件大小 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素 ≤ 16,000,000。
   读不到、尺寸超限或解码失败时记录原因并尝试下一张；全部失败则回退内嵌默认 logo，
   不会阻断启动。
@@ -76,6 +78,9 @@ ImGui 载体纹理回退；直接 NVN 注册路径也在离线测试中验证，
 - NRO 共导入 **24 个**符号：原来的 21 个 Forge 符号，加 3 个游戏 SDK
   `nn::fs::OpenDirectory/ReadDirectory/CloseDirectory`（后 3 个不是 Forge HLE
   函数，由 Forge 从已加载的 sdk NSO 解析）。
+- 视口比例修正只使用整数指令：读取 `igGetMainViewport` 的原始 IEEE-754 尺寸，
+  计算中心裁切的 UV 后传给 `ImDrawList_AddImage`；目标矩形仍是整个视口。
+  v1.29 由此修正了 v1.28 在非 16:9 屏幕上整张纹理被拉伸的问题。
 - 外部图解码到插件 BSS 的 640×360 RGBA 缓冲（921,600 字节），成功后才复用为
   NVN 纹理或 ImGui 载体纹理的来源。默认内嵌图仍完整保留。
 
@@ -190,7 +195,7 @@ auto-load single save: answering Character Select prompt YES directly (helper=01
 需要 Python 3.10+ 和 ARM 交叉编译工具链。
 
 - 首选 [Zig](https://ziglang.org/) **0.17.1**：把 `zig` 放进 `PATH`，或设置环境变量 `ZIG` 指向 `zig.exe`。
-- `build.py` 保留了 `arm-none-eabi-gcc` 分支（`ARM_CC` 或 `PATH`），但 v1.28 只用 Zig 验证过。
+- `build.py` 保留了 `arm-none-eabi-gcc` 分支（`ARM_CC` 或 `PATH`），但 v1.29 只用 Zig 验证过。
 
 ```powershell
 # 1. 生成 NRO（同时生成 build/quick_start.elf）
@@ -204,7 +209,7 @@ python test_emulation.py
 - 在仓库根目录运行时，`build.py` 写入 `romfs/nativeNX/plugins/quick_start.nro`；
   在开发工作区运行时写入 `mods/quickStart/romfs/nativeNX/plugins/quick_start.nro`。
 - `test_emulation.py` 需要先运行 `build.py` 生成 `build/quick_start.elf`。
-- 当前代码为 **320/320** 项检查通过；共 **7 个函数入口 hook + 3 个内层分支 hook = 10 个 hook**。
+- 当前代码为 **326/326** 项检查通过；共 **7 个函数入口 hook + 3 个内层分支 hook = 10 个 hook**。
 - 测试覆盖：启动跳过、开场 CG 保留、标题/主菜单程序化分支、存档探测与单/多/零角色路由、
   Character Select 的新内层 detour、直接写消息窗口 YES 的全流程、v1.24 脉冲兜底、
   Continue 读档加速、淡入淡出完成回调、覆盖层直接注册与旧 Forge 回退路径。
@@ -213,8 +218,11 @@ python test_emulation.py
   PNG、无损/有损 WebP、JPEG 的真实解码；2×2 方图铺满四角且无透明边；4×8 高图的
   上下两端被裁掉、整张 640×360 画布变为中间红色；NVN 纹理存储指向外部缓冲、
   ImGui 载体复制外部缓冲，以及 `app:/` 打开不污染存档探测计数。
-- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.28 已用平板验证
-  专用目录里的任意文件名图片、居中裁切显示和回退内嵌图。
+- v1.29 新增视口测试：3040×1904（比 16:9 窄）和 2560×1080（比 16:9 宽）时，
+  `AddImage` 的目标矩形仍覆盖整个视口，但 UV 从纹理中心裁切；断言最终可见区域
+  宽高比等于视口宽高比。
+- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.29 已用平板验证
+  3040×1904 屏幕上按屏幕比例居中裁切显示，画面不拉伸，且仍能加载用户的图片。
 
 `tests/imgui_carrier_test.cpp` 是额外的桌面 ImGui 1.92 验证程序，用来确认
 “额外注册的字体图集纹理”会进入 `dd->Textures`、绘制命令能通过 `_TexData->TexID`
@@ -225,16 +233,16 @@ ImGui 1.92 源文件（不随本仓库分发）；这个测试不属于 NRO 构�
 
 - NRO：**1,105,920** 字节（含内置 640×360 RGBA 启动图片 921,600 字节，以及
   PNG/JPEG/WebP 解码器和 921,600 字节外部图工作缓冲）
-  - SHA-256：`13b14d5503be6254bbb2fc203cc71faa26192eb911b21bad63c79d91b426b2de`
-  - module id：`MHGU.QuickStart.v29`
+  - SHA-256：`d9c32326e32a08789d2fa7095821db463932acd659ff155bb1a8694fe80fa0a9`
+  - module id：`MHGU.QuickStart.v30`
   - 导入 24 个符号：21 个 Forge 2.0.0 符号 + 3 个游戏 SDK `nn::fs` 目录函数；
     无 VFP/NEON 指令。
-- `quickStart.zip`：**741,493** 字节
-  - SHA-256：`77f5815c86dcc0768b8169420e40990e0cb47389d675b0d74e3c618f3344fc6c`
+- `quickStart.zip`：**742,602** 字节
+  - SHA-256：`910f57a80e02ad08ff72683592303fb3f450895fd1a31c51e77633059e6f9193`
   - 内容：`quickStart/说明.txt`、`quickStart/romfs/nativeNX/plugins/quick_start.nro`、
     `quickStart/romfs/splash/`（空目录）
-- `说明.txt`：**61,386** 字节
-  - SHA-256：`6c7b18e0769d86647c6a16870acd56a7680d1b033190bc254da3b8009a5e9b12`
+- `说明.txt`：**62,775** 字节
+  - SHA-256：`e2bf83cad726eee2856ca30e33e49ec17206bec78349b0c034e8c5876682eb16`
 - 外部图是可选文件，不包含在上面的 zip 中；NRO 本身仍带有内嵌默认 logo。
 
 ## 文件结构
@@ -284,7 +292,9 @@ MHGU-quickStart/
   较新环境做实机直接注册。
 - 外部图只在第一次 NVN present 时读取一次，只列举 `app:/splash`（mod 的
   `romfs/splash/`），按目录枚举顺序检查前 256 项，文件名/扩展名任意，取第一张
-  可读取并成功解码的图片。显示为 640×360 铺满后居中裁切，不补边、不拉伸。
+  可读取并成功解码的图片。图片先铺满 640×360 的内部纹理，绘制时再按实际视口
+  宽高比从中心裁切，最终铺满整个屏幕。非 16:9 屏幕会比 16:9 多裁一些，但不补边、
+  不拉伸，可见图像宽高比与屏幕一致。
   目录缺失、全部不可用或超限时回退内嵌 logo；当前不应用 JPEG EXIF 旋转。
   超限数值：文件 ≤32 MiB、宽高 ≤8192、总像素 ≤16,000,000。
 - 首次启动仍可能看到图片就绪前的原始黑屏（Forge 第一次 present / 回退纹理创建前）。
@@ -311,17 +321,20 @@ automates Continue, Character Select and the "select this character?" prompt by 
 own UI state machine, with no simulated A input. Zero saves stay at the Main Menu; multiple saves
 leave slot selection to the player.
 
-v1.28 uses a dedicated custom-splash folder, `mods/quickStart/romfs/splash/`. Put images directly
-in that folder with any filename (the extension is not required). The plugin enumerates
+v1.28 introduced a dedicated custom-splash folder, `mods/quickStart/romfs/splash/`. Put images
+directly in that folder with any filename (the extension is not required). The plugin enumerates
 `app:/splash/` and tries regular files in directory order without sorting; the first file that can
 be read and decoded is used. Up to the first 256 directory entries are considered. Files left in
 the old `romfs` root under `splash.*` / `overlay.*` are no longer read. No Forge browser, desktop
 tool, or rebuild is needed. PNG/JPEG use stb_image and WebP uses libwebp 1.3.2; the image is scaled
-to cover the whole 640×360 canvas and center-cropped, with no transparent padding and no stretching.
-Limits: file ≤ 32 MiB, width/height ≤ 8192, total pixels ≤ 16,000,000. Missing folders, unreadable
-files or invalid images fall back to the embedded default logo. JPEG EXIF orientation is not
-applied.
+to cover the whole 640×360 canvas and center-cropped. v1.29 fixes stretching on non-16:9 displays:
+when drawing, the full viewport receives a texture-UV rectangle center-cropped to the viewport's
+actual aspect ratio. Screens narrower than 16:9 (such as this tablet's 3040×1904) crop a little
+more at the sides, wider screens crop at the top and bottom, and the final image covers the whole
+screen with no bars and no stretching. Limits: file ≤ 32 MiB, width/height ≤ 8192, total pixels
+≤ 16,000,000. Missing folders, unreadable files or invalid images fall back to the embedded
+default logo. JPEG EXIF orientation is not applied.
 
-The NRO is built with Zig 0.17.1 and reproduced by `python build.py`. Offline tests: 320/320.
+The NRO is built with Zig 0.17.1 and reproduced by `python build.py`. Offline tests: 326/326.
 The embedded and custom splash artwork remain the property of their respective owners;
 Monster Hunter assets remain the property of Capcom.
