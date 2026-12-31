@@ -1,11 +1,11 @@
 /*
  * Optional external startup-overlay image support for quickStart.
  *
- * The image comes from the mod's own RomFS layer:
- *   app:/splash.png, app:/splash.jpg, app:/splash.jpeg, app:/splash.webp
- *   (or the same names with the base "overlay", or no extension).
- * Forge 2.0.0 mounts the game's RomFS as "app:" and layers every mod's
- * romfs/ directory over it, so no host path or extra Forge API is needed.
+ * The image comes from the dedicated app:/splash folder in the mod's own
+ * RomFS layer.  Any regular file in that folder may be used; images are tried
+ * in directory order and the first one the decoder accepts wins.  Forge 2.0.0
+ * mounts the game's RomFS as "app:" and layers every mod's romfs directory
+ * over it, so no host path or extra Forge API is needed.
  *
  * All decoder/scaling code is integer-only. Forge executes plugin code in its
  * interpreter, so floating point / VFP instructions must not appear here.
@@ -28,6 +28,9 @@ extern int forge_fs_openFile(const char *path, u32 mode, u32 *out_handle);
 extern int forge_fs_getFileSize(u32 handle, s64 *out_size);
 extern int forge_fs_readFile(u32 handle, s64 offset, void *buffer, u32 size);
 extern void forge_fs_closeFile(u32 handle);
+extern bool quick_splash_candidates_begin(void);
+extern bool quick_splash_candidate_next(char *path, u32 cap);
+extern void quick_splash_candidates_end(void);
 
 /* ------------------------------------------------------------------ libc subset */
 void *memcpy(void *dst, const void *src, size_t n)
@@ -299,50 +302,44 @@ static bool qs_dimensions_ok(int w, int h)
     return true;
 }
 
-/* Bilinear fit into the 640x360 canvas. The canvas is cleared to transparent
- * first, so a non-16:9 image is letterboxed/pillarboxed without cropping. */
-static void qs_fit_rgba(u32 sw, u32 sh, const u8 *src)
+/* Bilinear cover into the 640x360 canvas: scale to fill the whole target,
+ * center the source, and crop whichever dimension overflows.  There is no
+ * transparent padding; every destination pixel is written. */
+static void qs_cover_rgba(u32 sw, u32 sh, const u8 *src)
 {
-    u32 dw, dh, dx0, dy0;
-    u32 step_x, step_y;
+    u32 step, off_x, off_y, max_x, max_y;
     u32 x, y;
     u32 c;
 
     if ((u64)sw * QS_SPLASH_H >= (u64)sh * QS_SPLASH_W) {
-        dw = QS_SPLASH_W;
-        dh = (sh * QS_SPLASH_W + sw / 2u) / sw;
+        /* Wider than 16:9: fit the height, crop the left/right overflow. */
+        step = (sh << 16) / QS_SPLASH_H;
+        off_x = ((sw << 16) - step * QS_SPLASH_W) / 2u;
+        off_y = 0;
     } else {
-        dh = QS_SPLASH_H;
-        dw = (sw * QS_SPLASH_H + sh / 2u) / sh;
+        /* Taller than 16:9: fit the width, crop the top/bottom overflow. */
+        step = (sw << 16) / QS_SPLASH_W;
+        off_x = 0;
+        off_y = ((sh << 16) - step * QS_SPLASH_H) / 2u;
     }
-    if (dw < 1u) dw = 1u;
-    if (dh < 1u) dh = 1u;
-    if (dw > QS_SPLASH_W) dw = QS_SPLASH_W;
-    if (dh > QS_SPLASH_H) dh = QS_SPLASH_H;
-    dx0 = (QS_SPLASH_W - dw) / 2u;
-    dy0 = (QS_SPLASH_H - dh) / 2u;
+    max_x = (sw - 1u) << 16;
+    max_y = (sh - 1u) << 16;
 
-    memset(quick_external_splash_pixels, 0, QS_SPLASH_BYTES);
-    step_x = (sw << 16) / dw;
-    step_y = (sh << 16) / dh;
-
-    for (y = 0; y < dh; ++y) {
-        u32 yp = y * step_y + (step_y >> 1);
+    for (y = 0; y < QS_SPLASH_H; ++y) {
+        u32 yp = off_y + y * step + (step >> 1);
         u32 sy_fp = yp > 0x8000u ? yp - 0x8000u : 0u;
         u32 y0, y1, fy;
         const u8 *row0, *row1;
-        u32 max_y = (sh - 1u) << 16;
         if (sy_fp > max_y) sy_fp = max_y;
         y0 = sy_fp >> 16;
         y1 = y0 + 1u < sh ? y0 + 1u : sh - 1u;
         fy = (sy_fp >> 8) & 0xffu;
         row0 = src + (size_t)y0 * sw * 4u;
         row1 = src + (size_t)y1 * sw * 4u;
-        for (x = 0; x < dw; ++x) {
-            u32 xp = x * step_x + (step_x >> 1);
+        for (x = 0; x < QS_SPLASH_W; ++x) {
+            u32 xp = off_x + x * step + (step >> 1);
             u32 sx_fp = xp > 0x8000u ? xp - 0x8000u : 0u;
             u32 x0, x1, fx;
-            u32 max_x = (sw - 1u) << 16;
             if (sx_fp > max_x) sx_fp = max_x;
             x0 = sx_fp >> 16;
             x1 = x0 + 1u < sw ? x0 + 1u : sw - 1u;
@@ -353,7 +350,7 @@ static void qs_fit_rgba(u32 sw, u32 sh, const u8 *src)
                 const u8 *p10 = row1 + x0 * 4u;
                 const u8 *p11 = row1 + x1 * 4u;
                 u8 *out = quick_external_splash_pixels +
-                          ((size_t)(dy0 + y) * QS_SPLASH_W + dx0 + x) * 4u;
+                          ((size_t)y * QS_SPLASH_W + x) * 4u;
                 u32 inv_x = 256u - fx;
                 u32 inv_y = 256u - fy;
                 for (c = 0; c < 4u; ++c) {
@@ -366,8 +363,8 @@ static void qs_fit_rgba(u32 sw, u32 sh, const u8 *src)
     }
 }
 
-static int qs_decode_and_fit(const u8 *data, u32 size,
-                             const char *path, int *out_w, int *out_h)
+static int qs_decode_and_cover(const u8 *data, u32 size,
+                               const char *path, int *out_w, int *out_h)
 {
     bool is_webp = size >= 12u && memcmp(data, "RIFF", 4) == 0 &&
                    memcmp(data + 8, "WEBP", 4) == 0;
@@ -378,7 +375,7 @@ static int qs_decode_and_fit(const u8 *data, u32 size,
         if (!WebPGetInfo(data, (size_t)size, &w, &h))
             return 0;
         if (!qs_dimensions_ok(w, h)) {
-            forge_log(2, "[quick-start] splash: external WebP %s is %dx%d; max is %ux%u / %u pixels; using embedded image",
+            forge_log(2, "[quick-start] splash: external WebP %s is %dx%d; max is %ux%u / %u pixels; skipped",
                       path, w, h, QS_MAX_DIM, QS_MAX_DIM, QS_MAX_PIXELS);
             return 0;
         }
@@ -387,17 +384,17 @@ static int qs_decode_and_fit(const u8 *data, u32 size,
         if (!stbi_info_from_memory(data, (int)size, &w, &h, &comp))
             return 0;
         if (!qs_dimensions_ok(w, h)) {
-            forge_log(2, "[quick-start] splash: external image %s is %dx%d; max is %ux%u / %u pixels; using embedded image",
+            forge_log(2, "[quick-start] splash: external image %s is %dx%d; max is %ux%u / %u pixels; skipped",
                       path, w, h, QS_MAX_DIM, QS_MAX_DIM, QS_MAX_PIXELS);
             return 0;
         }
         rgba = stbi_load_from_memory(data, (int)size, &w, &h, &comp, 4);
     }
     if (!rgba) {
-        forge_log(2, "[quick-start] splash: external image %s could not be decoded; using embedded image", path);
+        forge_log(2, "[quick-start] splash: external image %s could not be decoded; skipped", path);
         return 0;
     }
-    qs_fit_rgba((u32)w, (u32)h, rgba);
+    qs_cover_rgba((u32)w, (u32)h, rgba);
     if (is_webp)
         WebPFree(rgba);
     else
@@ -409,22 +406,11 @@ static int qs_decode_and_fit(const u8 *data, u32 size,
 
 bool quick_load_external_splash(void)
 {
-    static const char *const candidates[] = {
-        "app:/splash.png",
-        "app:/splash.jpg",
-        "app:/splash.jpeg",
-        "app:/splash.webp",
-        "app:/splash",
-        "app:/overlay.png",
-        "app:/overlay.jpg",
-        "app:/overlay.jpeg",
-        "app:/overlay.webp",
-        "app:/overlay"
-    };
-    u32 i;
+    char path[1024];
+    bool have_directory;
 
-    for (i = 0; i < (u32)(sizeof(candidates) / sizeof(candidates[0])); ++i) {
-        const char *path = candidates[i];
+    have_directory = quick_splash_candidates_begin();
+    while (have_directory && quick_splash_candidate_next(path, (u32)sizeof(path))) {
         u32 handle = 0;
         s64 file_size = 0;
         u8 *file_data;
@@ -452,14 +438,16 @@ bool quick_load_external_splash(void)
         }
         forge_fs_closeFile(handle);
 
-        if (qs_decode_and_fit(file_data, (u32)file_size, path, &w, &h)) {
+        if (qs_decode_and_cover(file_data, (u32)file_size, path, &w, &h)) {
             igMemFree(file_data);
-            forge_log(1, "[quick-start] splash: external image loaded: %s (%dx%d -> 640x360 fit; no key input)",
+            forge_log(1, "[quick-start] splash: external image loaded: %s (%dx%d -> 640x360 cover crop; no key input)",
                       path, w, h);
+            quick_splash_candidates_end();
             return true;
         }
         igMemFree(file_data);
     }
-    forge_log(1, "[quick-start] splash: no usable external splash.png/.jpg/.webp under app:/; using embedded image");
+    quick_splash_candidates_end();
+    forge_log(1, "[quick-start] splash: no usable image in app:/splash; using embedded image");
     return false;
 }

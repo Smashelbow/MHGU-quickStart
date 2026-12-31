@@ -16,8 +16,9 @@ Runs the built ELF against recording forge_* stubs in Unicorn and checks:
 - fade transitions completed through the original transition update (callbacks intact)
 - fade-busy bypass during Continue save loading; real value during boot
 - splash overlay shown during pre-opening startup, hidden from the CG onward
-- v1.26 external startup image: app:/ lookup, PNG/JPEG/WebP decode, 640x360 fit,
-  transparent padding, fallback, direct NVN storage and ImGui carrier pixel copy
+- v1.28 external startup image: app:/splash arbitrary-name directory scan,
+  PNG/JPEG/WebP decode, 640x360 center-cropped cover, fallback, direct NVN
+  storage and ImGui carrier pixel copy
 - Continue timer clearing, leaving Continue, and timeout cleanup
 """
 import base64
@@ -121,7 +122,7 @@ FAKE_TEXDATA = RECORD + 0x1200
 FAKE_GUI_ARRAY = RECORD + 0x1C00
 FAKE_GUI3 = RECORD + 0x1D00
 ALLOC_BASE = 0x71000000
-ALLOC_SIZE = 0x100000
+ALLOC_SIZE = 0x200000
 EXTIMAGE_BASE = 0x72000000
 EXTIMAGE_SIZE = 0x20000
 
@@ -136,9 +137,14 @@ TEST_WEBP_LOSSY = base64.b64decode(
 TEST_JPG = base64.b64decode(
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4vooor+Uz/fw//9k=")
 
+# 4x8 PNG: green top row, red middle six rows, blue bottom row.  Covering a
+# 16:9 canvas uses the width and center-crops vertically, so the green/blue
+# rows must disappear and all four canvas corners must be opaque red.
+TEST_TALL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAYAAADeM14FAAAAFklEQVR42mNg+I8BGf4jY9oIoPH/AwDkhD/BmuxctwAAAABJRU5ErkJggg==")
+
 # Keep test stubs beyond the plugin image. quick_external_splash_pixels is
-# large and lives in BSS, so the old 0x180000 offset would be zeroed by the
-# decoder's transparent-canvas clear.
+# large and lives in BSS, so the old 0x180000 offset overlapped that buffer.
 STUB_BASE = PLUGIN_BASE + 0x200000
 STUB_MAIN = STUB_BASE + 0x0000
 STUB_HOOK = STUB_BASE + 0x0040
@@ -171,6 +177,9 @@ STUB_FS_READ = STUB_BASE + 0x0A00
 STUB_FS_CLOSE = STUB_BASE + 0x0B00
 STUB_FS_MOUNT = STUB_BASE + 0x0C00
 STUB_FS_UNMOUNT = STUB_BASE + 0x0D00
+STUB_FS_OPEN_DIR = STUB_BASE + 0x2500
+STUB_FS_READ_DIR = STUB_BASE + 0x2600
+STUB_FS_CLOSE_DIR = STUB_BASE + 0x2700
 STUB_SAVE_UI_ORIG = STUB_BASE + 0x0E00
 NVN_STUB_BASE = STUB_BASE + 0x3000
 NVN_GETPROC = NVN_STUB_BASE + 0x00
@@ -604,6 +613,12 @@ class Machine:
             "pop {r4, r5, r6, pc}", STUB_FS_READ))
 
         m.mem_write(STUB_FS_CLOSE, asm("bx lr", STUB_FS_CLOSE))
+        # External-splash directory stubs fail by default (no test image
+        # folder configured).  The external-splash tests install Python hooks
+        # that emulate a successful app:/splash listing.
+        m.mem_write(STUB_FS_OPEN_DIR, asm("mov r0, #1\nbx lr", STUB_FS_OPEN_DIR))
+        m.mem_write(STUB_FS_READ_DIR, asm("mov r0, #1\nbx lr", STUB_FS_READ_DIR))
+        m.mem_write(STUB_FS_CLOSE_DIR, asm("mov r0, #0\nbx lr", STUB_FS_CLOSE_DIR))
 
         # Forge requires a save mount around any savedata:/ access. Record both
         # calls so tests can check that every probe pairs them and that a failed
@@ -1237,6 +1252,9 @@ class Machine:
             "forge_fs_getFileSize": STUB_FS_SIZE,
             "forge_fs_readFile": STUB_FS_READ,
             "forge_fs_closeFile": STUB_FS_CLOSE,
+            "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci": STUB_FS_OPEN_DIR,
+            "_ZN2nn2fs13ReadDirectoryEPxPNS0_14DirectoryEntryENS0_15DirectoryHandleEx": STUB_FS_READ_DIR,
+            "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE": STUB_FS_CLOSE_DIR,
             "forge_fs_mountSaveData": STUB_FS_MOUNT,
             "forge_fs_unmountSaveData": STUB_FS_UNMOUNT,
             "forge_graphics_registerTexture": STUB_GFX_REG,
@@ -2481,7 +2499,8 @@ def test_external_splash():
     memalloc_got = next(off for off, name in dynamic_imports(ELF.read_bytes()).items()
                         if name == "igMemAlloc")
 
-    def nvn_init_with_image(image, accept_index, register_success=True):
+    def nvn_init_with_image(image, accept_index=1, register_success=True,
+                            file_names=("splash.png",), directory_open_ok=True):
         m = Machine()
         sym = m.sym
         if not register_success:
@@ -2515,6 +2534,41 @@ def test_external_splash():
             m.write32(RECORD + REC_EXT_IMAGE_PRESENT, 1)
             m.write32(RECORD + REC_EXT_ACCEPT_INDEX, accept_index)
 
+        entries = []
+        for name in file_names:
+            raw_name = name.encode("utf-8")
+            assert 0 < len(raw_name) < 0x300
+            entry = bytearray(0x310)
+            entry[:len(raw_name)] = raw_name
+            entry[0x304] = 1  # nn::fs::DirectoryEntryType::File
+            entry[0x308:0x310] = struct.pack("<q", 0)
+            entries.append(bytes(entry))
+        directory_calls = []
+
+        def dir_hook(uc, address, size, user):
+            if address == STUB_FS_OPEN_DIR:
+                out_handle = uc.reg_read(UC_ARM_REG_R0)
+                path_ptr = uc.reg_read(UC_ARM_REG_R1)
+                path = bytes(uc.mem_read(path_ptr, 64)).split(b"\0", 1)[0].decode("latin1")
+                directory_calls.append(("open", path))
+                if directory_open_ok and path == "app:/splash":
+                    uc.mem_write(out_handle, struct.pack("<I", 0x1234))
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 1)
+            elif address == STUB_FS_READ_DIR:
+                out_count = uc.reg_read(UC_ARM_REG_R0)
+                entries_ptr = uc.reg_read(UC_ARM_REG_R1)
+                for index, entry in enumerate(entries):
+                    uc.mem_write(entries_ptr + index * 0x310, entry)
+                uc.mem_write(out_count, struct.pack("<q", len(entries)))
+                directory_calls.append(("read", len(entries)))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif address == STUB_FS_CLOSE_DIR:
+                directory_calls.append(("close", uc.reg_read(UC_ARM_REG_R0)))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
         table = {name: NVN_FN_BASE + 0x10 * i for i, name in enumerate(names)}
         calls = []
         for addr in [NVN_GETPROC] + list(table.values()):
@@ -2544,8 +2598,11 @@ def test_external_splash():
                 uc.reg_write(UC_ARM_REG_R0, 1)
 
         m.mu.hook_add(UC_HOOK_CODE, hook, begin=NVN_GETPROC, end=NVN_FN_BASE + 0x200)
-        # Fitting the decoded RGBA into 640x360 (129,600 bilinear pixels) is
-        # far more interpreted instructions than the normal lifecycle tests.
+        m.mu.hook_add(UC_HOOK_CODE, dir_hook, begin=STUB_FS_OPEN_DIR,
+                      end=STUB_FS_CLOSE_DIR)
+        m.directory_calls = directory_calls
+        # Covering the 640x360 canvas (230,400 bilinear pixels) is far more
+        # interpreted instructions than the normal lifecycle tests.
         m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000,
                count=200_000_000)
         return m, {c[0]: c for c in calls}
@@ -2553,13 +2610,15 @@ def test_external_splash():
     def pixel(m, base, x, y):
         return tuple(m.mu.mem_read(base + (y * 640 + x) * 4, 4))
 
-    for label, data, accept_index, kind in [
-        ("PNG", TEST_PNG, 1, "quadrants"),
-        ("WebP lossless", TEST_WEBP_LOSSLESS, 4, "quadrants"),
-        ("WebP lossy", TEST_WEBP_LOSSY, 4, "red"),
-        ("JPEG", TEST_JPG, 2, "red"),
+    for label, data, accept_index, kind, file_names in [
+        ("PNG", TEST_PNG, 1, "quadrants", ("任意截图",)),
+        ("WebP lossless", TEST_WEBP_LOSSLESS, 2, "quadrants",
+         ("first file", "second file")),
+        ("WebP lossy", TEST_WEBP_LOSSY, 1, "red", ("clip",)),
+        ("JPEG", TEST_JPG, 2, "red", ("photo-01", "holiday 2026")),
+        ("tall PNG", TEST_TALL_PNG, 1, "tall", ("tall")),
     ]:
-        m, by_name = nvn_init_with_image(data, accept_index)
+        m, by_name = nvn_init_with_image(data, accept_index, file_names=file_names)
         ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
         check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == ext,
               f"external {label}: splash_pixels points at the decoded RGBA buffer")
@@ -2567,44 +2626,63 @@ def test_external_splash():
               by_name["nvnMemoryPoolBuilderSetStorage"][3] == 640 * 360 * 4,
               f"external {label}: NVN texture is built over the decoded RGBA buffer")
         check(m.read32(RECORD + REC_EXT_APP_OPENS) == accept_index,
-              f"external {label}: candidate order reached app:/splash on attempt {accept_index}")
+              f"external {label}: arbitrary-name scan reaches file {accept_index} in directory order")
+        check(("open", "app:/splash") in m.directory_calls and
+              ("read", len(file_names)) in m.directory_calls and
+              any(call[0] == "close" for call in m.directory_calls),
+              f"external {label}: dedicated app:/splash folder is read and closed")
         check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
               f"external {label}: app:/ image open does not look like a save probe")
         if kind == "quadrants":
-            check(pixel(m, ext, 0, 180) == (0, 0, 0, 0) and
-                  pixel(m, ext, 139, 359) == (0, 0, 0, 0) and
-                  pixel(m, ext, 639, 180) == (0, 0, 0, 0),
-                  f"external {label}: non-16:9 square image is pillarboxed with transparent bars")
-            check(pixel(m, ext, 140, 0) == (255, 0, 0, 255) and
-                  pixel(m, ext, 499, 0) == (0, 255, 0, 255),
-                  f"external {label}: top-left red and top-right green survive decode and fit")
-            check(pixel(m, ext, 140, 359) == (0, 0, 255, 255) and
-                  pixel(m, ext, 499, 359) == (255, 255, 0, 128),
-                  f"external {label}: bottom blue and translucent yellow survive decode and fit")
+            check(pixel(m, ext, 0, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 639, 0) == (0, 255, 0, 255) and
+                  pixel(m, ext, 0, 359) == (0, 0, 255, 255) and
+                  pixel(m, ext, 639, 359) == (255, 255, 0, 128),
+                  f"external {label}: square image fills 640x360 with center-cropped quadrant corners")
+            check(pixel(m, ext, 0, 180)[3] == 255 and
+                  pixel(m, ext, 639, 180)[3] > 0,
+                  f"external {label}: no transparent side bars remain")
+        elif kind == "tall":
+            check(pixel(m, ext, 0, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 639, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 0, 359) == (255, 0, 0, 255) and
+                  pixel(m, ext, 639, 359) == (255, 0, 0, 255) and
+                  pixel(m, ext, 320, 180) == (255, 0, 0, 255),
+                  f"external {label}: overlay result: center crop removes the top green and bottom blue rows and fills the canvas")
         else:
             center = pixel(m, ext, 320, 180)
-            corner = pixel(m, ext, 140, 0)
-            check(center[3] == 255 and center[0] >= 250 and center[1] <= 5 and center[2] <= 5 and
-                  corner[3] == 255 and corner[0] >= 250 and corner[1] <= 5 and corner[2] <= 5,
-                  f"external {label}: solid red decodes and covers the square content area")
-            check(pixel(m, ext, 0, 180) == (0, 0, 0, 0) and
-                  pixel(m, ext, 639, 359) == (0, 0, 0, 0),
-                  f"external {label}: side bars remain transparent")
+            check(center[3] == 255 and center[0] >= 250 and center[1] <= 5 and center[2] <= 5,
+                  f"external {label}: solid red fills the center of the canvas")
+            check(pixel(m, ext, 0, 0)[3] == 255 and
+                  pixel(m, ext, 639, 0)[3] == 255 and
+                  pixel(m, ext, 0, 359)[3] == 255 and
+                  pixel(m, ext, 639, 359)[3] == 255,
+                  f"external {label}: no transparent side bars remain")
 
-    m, by_name = nvn_init_with_image(b"not an image", 1)
+    m, by_name = nvn_init_with_image(
+        b"not an image", 1, file_names=("broken one", "broken two", "broken three"))
     embedded = PLUGIN_BASE + m.sym["splash_image_pixels"]
     check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == embedded and
           by_name["nvnMemoryPoolBuilderSetStorage"][2] == embedded,
           "external image failure falls back to the embedded splash")
-    check(m.read32(RECORD + REC_EXT_APP_OPENS) == 10,
-          "external image failure tries the ten documented candidates before fallback")
+    check(m.read32(RECORD + REC_EXT_APP_OPENS) == 3,
+          "external image failure tries every file in directory order before fallback")
     check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
           "failed app:/ image probing does not touch the save-probe counters")
+
+    m, by_name = nvn_init_with_image(
+        TEST_PNG, file_names=("ignored",), directory_open_ok=False)
+    embedded = PLUGIN_BASE + m.sym["splash_image_pixels"]
+    check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == embedded and
+          m.read32(RECORD + REC_EXT_APP_OPENS) == 0 and
+          ("open", "app:/splash") in m.directory_calls,
+          "missing/unreadable app:/splash falls back to embedded without scanning another folder")
 
     # This is the route the actual Android Forge 2.0.0 build takes:
     # forge_graphics_registerTexture returns 0, so the overlay uses an ImGui
     # texture carrier which must copy the externally decoded pixels.
-    m, by_name = nvn_init_with_image(TEST_PNG, 1, register_success=False)
+    m, by_name = nvn_init_with_image(TEST_PNG, register_success=False,
+                                     file_names=("carrier",))
     ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
     check(m.read32(RECORD + REC_REG_CALLS) == 1 and
           m.read32(RECORD + REC_CARRIER_RECT) == 0,
