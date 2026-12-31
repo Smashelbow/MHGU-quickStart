@@ -16,8 +16,11 @@ Runs the built ELF against recording forge_* stubs in Unicorn and checks:
 - fade transitions completed through the original transition update (callbacks intact)
 - fade-busy bypass during Continue save loading; real value during boot
 - splash overlay shown during pre-opening startup, hidden from the CG onward
+- v1.26 external startup image: app:/ lookup, PNG/JPEG/WebP decode, 640x360 fit,
+  transparent padding, fallback, direct NVN storage and ImGui carrier pixel copy
 - Continue timer clearing, leaving Continue, and timeout cleanup
 """
+import base64
 import pathlib
 import struct
 import sys
@@ -81,6 +84,12 @@ REC_SAVE_UI_SLOT = 0x29C
 REC_SAVE_UI_PAGE = 0x2A0
 REC_SAVE_UI_RETURN = 0x2A4
 REC_CONTINUE_PROMPT_STATE = 0x2A8
+REC_EXT_APP_OPENS = 0x380
+REC_EXT_ACCEPT_INDEX = 0x384
+REC_EXT_IMAGE_PRESENT = 0x388
+REC_EXT_IMAGE_SIZE = 0x38C
+REC_EXT_IMAGE_ADDR = 0x390
+REC_EXT_BUMP = 0x3A0
 REC_REG_CALLS = 0x180
 REC_REG_TEX = 0x184
 REC_REG_VIEW = 0x188
@@ -113,8 +122,24 @@ FAKE_GUI_ARRAY = RECORD + 0x1C00
 FAKE_GUI3 = RECORD + 0x1D00
 ALLOC_BASE = 0x71000000
 ALLOC_SIZE = 0x100000
+EXTIMAGE_BASE = 0x72000000
+EXTIMAGE_SIZE = 0x20000
 
-STUB_BASE = PLUGIN_BASE + 0x180000
+# Tiny 2x2 test images. PNG/lossless WebP are RGBA quadrants
+# (red, green, blue, yellow alpha 128); JPEG is solid red.
+TEST_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwSZGME0QyMAP24Gf5yFloAAAAAASUVORK5CYII=")
+TEST_WEBP_LOSSLESS = base64.b64decode(
+    "UklGRjAAAABXRUJQVlA4TCMAAAAvAUAAEB8gEEjeHzqN+RcQFPk/moCg6LrlIk8Owg0YIvofAgA=")
+TEST_WEBP_LOSSY = base64.b64decode(
+    "UklGRkAAAABXRUJQVlA4IDQAAAAwAgCdASoCAAIAAMASJaACdLoB+AH4AARoAAD++iGX/3easNN39a3/9aOfron+tHP/WVgA")
+TEST_JPG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4vooor+Uz/fw//9k=")
+
+# Keep test stubs beyond the plugin image. quick_external_splash_pixels is
+# large and lives in BSS, so the old 0x180000 offset would be zeroed by the
+# decoder's transparent-canvas clear.
+STUB_BASE = PLUGIN_BASE + 0x200000
 STUB_MAIN = STUB_BASE + 0x0000
 STUB_HOOK = STUB_BASE + 0x0040
 STUB_LOG = STUB_BASE + 0x0300
@@ -139,6 +164,7 @@ STUB_TEX_SET_STATUS = STUB_BASE + 0x1F20
 STUB_REG_ATLAS = STUB_BASE + 0x1FC0
 STUB_MEM_ALLOC = STUB_BASE + 0x2000
 STUB_MEM_FREE = STUB_BASE + 0x2040
+STUB_BUMP_ALLOC = STUB_BASE + 0x2080
 STUB_FS_OPEN = STUB_BASE + 0x0800
 STUB_FS_SIZE = STUB_BASE + 0x0900
 STUB_FS_READ = STUB_BASE + 0x0A00
@@ -263,7 +289,7 @@ class Machine:
         self.sym = symbols(elf)
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM | UC_MODE_LITTLE_ENDIAN)
         m = self.mu
-        m.mem_map(PLUGIN_BASE, 0x200000)
+        m.mem_map(PLUGIN_BASE, 0x300000)
         m.mem_map(MAIN_BASE, MAIN_SIZE)
         m.mem_map(TITLE, 0x10000)
         m.mem_map(SYSTEM, 0x10000)
@@ -271,6 +297,7 @@ class Machine:
         m.mem_map(STACK, 0x20000)
         m.mem_map(RECORD, 0x4000)
         m.mem_map(ALLOC_BASE, ALLOC_SIZE)
+        m.mem_map(EXTIMAGE_BASE, EXTIMAGE_SIZE)
         for address, start, stored, mapped, flags in load_segments(elf):
             m.mem_write(PLUGIN_BASE + address, elf[start:start + stored])
         # Apply R_ARM_RELATIVE relocations (.rel.dyn) for the embedded image pointer.
@@ -344,6 +371,12 @@ class Machine:
         self.write32(RECORD + REC_SAVE_MOUNT_OK, 1)
         self.write32(RECORD + REC_SAVE_UI_RETURN, 0)
         self.write32(RECORD + REC_CONTINUE_PROMPT_STATE, 0)
+        self.write32(RECORD + REC_EXT_APP_OPENS, 0)
+        self.write32(RECORD + REC_EXT_ACCEPT_INDEX, 0)
+        self.write32(RECORD + REC_EXT_IMAGE_PRESENT, 0)
+        self.write32(RECORD + REC_EXT_IMAGE_SIZE, 0)
+        self.write32(RECORD + REC_EXT_IMAGE_ADDR, EXTIMAGE_BASE)
+        self.write32(RECORD + REC_EXT_BUMP, 0)
 
         m.mem_write(STUB_MAIN, asm(
             f"movw r0, {lo16(MAIN_BASE)}\n"
@@ -436,6 +469,14 @@ class Machine:
         m.mem_write(STUB_FS_OPEN, asm(
             "push {r4, r5, lr}\n"
             "mov r4, r2\n"
+            # External startup images are opened from app:/ (the mod's RomFS
+            # layer). No test image is configured by default, so fail these
+            # opens without counting them as save-probe opens.
+            "ldr r1, [r0]\n"
+            "movw r3, #0x7061\n"
+            "movt r3, #0x3a70\n"
+            "cmp r1, r3\n"
+            "beq fs_open_app_path\n"
             f"movw r5, {lo16(RECORD + REC_SAVE_OPENS)}\n"
             f"movt r5, {hi16(RECORD + REC_SAVE_OPENS)}\n"
             "ldr r0, [r5]\n"
@@ -452,11 +493,36 @@ class Machine:
             "pop {r4, r5, pc}\n"
             "fs_open_fail:\n"
             "mov r0, #0\n"
+            "pop {r4, r5, pc}\n"
+            "fs_open_app_fail:\n"
+            "mov r0, #0\n"
+            "pop {r4, r5, pc}\n"
+            "fs_open_app_path:\n"
+            f"movw r5, {lo16(RECORD + REC_EXT_APP_OPENS)}\n"
+            f"movt r5, {hi16(RECORD + REC_EXT_APP_OPENS)}\n"
+            "ldr r1, [r5]\n"
+            "add r1, r1, #1\n"
+            "str r1, [r5]\n"
+            f"movw r3, {lo16(RECORD + REC_EXT_ACCEPT_INDEX)}\n"
+            f"movt r3, {hi16(RECORD + REC_EXT_ACCEPT_INDEX)}\n"
+            "ldr r3, [r3]\n"
+            "cmp r1, r3\n"
+            "bne fs_open_app_fail\n"
+            f"movw r3, {lo16(RECORD + REC_EXT_IMAGE_PRESENT)}\n"
+            f"movt r3, {hi16(RECORD + REC_EXT_IMAGE_PRESENT)}\n"
+            "ldr r3, [r3]\n"
+            "cmp r3, #0\n"
+            "beq fs_open_app_fail\n"
+            "mov r0, #0x5b\n"
+            "str r0, [r4]\n"
+            "mov r0, #1\n"
             "pop {r4, r5, pc}", STUB_FS_OPEN))
 
         m.mem_write(STUB_FS_SIZE, asm(
             "push {r4, lr}\n"
             "mov r4, r1\n"
+            "cmp r0, #0x5b\n"
+            "beq fs_size_ext\n"
             f"movw r0, {lo16(RECORD + REC_SAVE_SIZE_OK)}\n"
             f"movt r0, {hi16(RECORD + REC_SAVE_SIZE_OK)}\n"
             "ldr r0, [r0]\n"
@@ -471,11 +537,22 @@ class Machine:
             "pop {r4, pc}\n"
             "fs_size_fail:\n"
             "mov r0, #0\n"
+            "pop {r4, pc}\n"
+            "fs_size_ext:\n"
+            f"movw r0, {lo16(RECORD + REC_EXT_IMAGE_SIZE)}\n"
+            f"movt r0, {hi16(RECORD + REC_EXT_IMAGE_SIZE)}\n"
+            "ldr r0, [r0]\n"
+            "str r0, [r4]\n"
+            "mov r0, #0\n"
+            "str r0, [r4, #4]\n"
+            "mov r0, #1\n"
             "pop {r4, pc}", STUB_FS_SIZE))
 
         m.mem_write(STUB_FS_READ, asm(
             "push {r4, r5, r6, lr}\n"
             "ldr r4, [sp, #16]\n"  # buffer (STK0 at the call)
+            "cmp r0, #0x5b\n"
+            "beq fs_read_ext\n"
             f"movw r0, {lo16(RECORD + REC_SAVE_READ_OK)}\n"
             f"movt r0, {hi16(RECORD + REC_SAVE_READ_OK)}\n"
             "ldr r0, [r0]\n"
@@ -506,6 +583,24 @@ class Machine:
             "pop {r4, r5, r6, pc}\n"
             "fs_read_fail:\n"
             "mov r0, #0\n"
+            "pop {r4, r5, r6, pc}\n"
+            "fs_read_ext:\n"
+            f"movw r0, {lo16(RECORD + REC_EXT_IMAGE_ADDR)}\n"
+            f"movt r0, {hi16(RECORD + REC_EXT_IMAGE_ADDR)}\n"
+            "ldr r0, [r0]\n"
+            f"movw r2, {lo16(RECORD + REC_EXT_IMAGE_SIZE)}\n"
+            f"movt r2, {hi16(RECORD + REC_EXT_IMAGE_SIZE)}\n"
+            "ldr r2, [r2]\n"
+            "mov r3, #0\n"
+            "fs_read_ext_loop:\n"
+            "cmp r3, r2\n"
+            "bhs fs_read_ext_done\n"
+            "ldrb r1, [r0, r3]\n"
+            "strb r1, [r4, r3]\n"
+            "add r3, r3, #1\n"
+            "b fs_read_ext_loop\n"
+            "fs_read_ext_done:\n"
+            "mov r0, #1\n"
             "pop {r4, r5, r6, pc}", STUB_FS_READ))
 
         m.mem_write(STUB_FS_CLOSE, asm("bx lr", STUB_FS_CLOSE))
@@ -1195,7 +1290,7 @@ class Machine:
     def read32(self, address):
         return struct.unpack("<I", self.mu.mem_read(address, 4))[0]
 
-    def call(self, entry, a0=0, a1=0, a2=0, a3=0):
+    def call(self, entry, a0=0, a1=0, a2=0, a3=0, count=5_000_000):
         m = self.mu
         m.reg_write(UC_ARM_REG_SP, STACK_TOP)
         m.reg_write(UC_ARM_REG_LR, SENTINEL)
@@ -1204,7 +1299,7 @@ class Machine:
         m.reg_write(UC_ARM_REG_R2, a2)
         m.reg_write(UC_ARM_REG_R3, a3)
         m.mem_write(STACK_TOP, struct.pack("<I", 0))
-        m.emu_start(entry, SENTINEL, count=5_000_000)
+        m.emu_start(entry, SENTINEL, count=count)
         return m.reg_read(UC_ARM_REG_R0)
 
     def set_title_state(self, state, sub=0):
@@ -2372,6 +2467,160 @@ def test_fallback_readonly():
           "failed carrier is not retried or drawn on later frames")
 
 
+def test_external_splash():
+    names = [
+        "nvnMemoryPoolBuilderSetDevice", "nvnMemoryPoolBuilderSetDefaults",
+        "nvnMemoryPoolBuilderSetStorage", "nvnMemoryPoolInitialize",
+        "nvnTextureBuilderSetDevice", "nvnTextureBuilderSetDefaults",
+        "nvnTextureBuilderSetFlags", "nvnTextureBuilderSetTarget",
+        "nvnTextureBuilderSetSize2D", "nvnTextureBuilderSetLevels",
+        "nvnTextureBuilderSetFormat", "nvnTextureBuilderSetSamples",
+        "nvnTextureBuilderSetStride", "nvnTextureBuilderSetStorage",
+        "nvnTextureInitialize",
+    ]
+    memalloc_got = next(off for off, name in dynamic_imports(ELF.read_bytes()).items()
+                        if name == "igMemAlloc")
+
+    def nvn_init_with_image(image, accept_index, register_success=True):
+        m = Machine()
+        sym = m.sym
+        if not register_success:
+            m.write32(RECORD + REC_REG_SUCCESS, 0)
+        # The default test allocator always returns the same address. stb and
+        # libwebp keep several temporary buffers alive at once, so give these
+        # tests a bump allocator while leaving the other tests unchanged.
+        m.mu.mem_write(STUB_BUMP_ALLOC, asm(
+            "push {r4, r5, lr}\n"
+            "mov r4, r0\n"
+            f"movw r5, {lo16(RECORD + REC_EXT_BUMP)}\n"
+            f"movt r5, {hi16(RECORD + REC_EXT_BUMP)}\n"
+            "ldr r1, [r5]\n"
+            "cmp r1, #0\n"
+            "bne bump_have\n"
+            f"movw r1, {lo16(ALLOC_BASE)}\n"
+            f"movt r1, {hi16(ALLOC_BASE)}\n"
+            "bump_have:\n"
+            "mov r0, r1\n"
+            "add r1, r1, r4\n"
+            "add r1, r1, #7\n"
+            "bic r1, r1, #7\n"
+            "str r1, [r5]\n"
+            "pop {r4, r5, pc}", STUB_BUMP_ALLOC))
+        m.mu.mem_write(PLUGIN_BASE + memalloc_got, struct.pack("<I", STUB_BUMP_ALLOC))
+
+        if image is not None:
+            m.mu.mem_write(EXTIMAGE_BASE, image)
+            m.write32(RECORD + REC_EXT_IMAGE_SIZE, len(image))
+            m.write32(RECORD + REC_EXT_IMAGE_ADDR, EXTIMAGE_BASE)
+            m.write32(RECORD + REC_EXT_IMAGE_PRESENT, 1)
+            m.write32(RECORD + REC_EXT_ACCEPT_INDEX, accept_index)
+
+        table = {name: NVN_FN_BASE + 0x10 * i for i, name in enumerate(names)}
+        calls = []
+        for addr in [NVN_GETPROC] + list(table.values()):
+            m.mu.mem_write(addr, asm("bx lr", addr))
+        addr_to_name = {v: k for k, v in table.items()}
+
+        def hook(uc, address, size, user):
+            if address == NVN_GETPROC:
+                name_ptr = uc.reg_read(UC_ARM_REG_R1)
+                raw = bytes(uc.mem_read(name_ptr, 80))
+                name = raw.split(b"\0", 1)[0].decode("latin1")
+                uc.reg_write(UC_ARM_REG_R0, table.get(name, 0))
+                calls.append(("getProc", name, 0, 0))
+                return
+            name = addr_to_name.get(address)
+            if not name:
+                return
+            r0 = uc.reg_read(UC_ARM_REG_R0)
+            r1 = uc.reg_read(UC_ARM_REG_R1)
+            r2 = uc.reg_read(UC_ARM_REG_R2)
+            calls.append((name, r0, r1, r2))
+            if name == "nvnMemoryPoolInitialize":
+                uc.mem_write(r0, struct.pack("<Q", 0x1111))
+                uc.reg_write(UC_ARM_REG_R0, 1)
+            elif name == "nvnTextureInitialize":
+                uc.mem_write(r0, struct.pack("<Q", 0x2222))
+                uc.reg_write(UC_ARM_REG_R0, 1)
+
+        m.mu.hook_add(UC_HOOK_CODE, hook, begin=NVN_GETPROC, end=NVN_FN_BASE + 0x200)
+        # Fitting the decoded RGBA into 640x360 (129,600 bilinear pixels) is
+        # far more interpreted instructions than the normal lifecycle tests.
+        m.call(PLUGIN_BASE + sym["forge_onNvnInit"], NVN_GETPROC, 0x50000000, 0x60000000,
+               count=200_000_000)
+        return m, {c[0]: c for c in calls}
+
+    def pixel(m, base, x, y):
+        return tuple(m.mu.mem_read(base + (y * 640 + x) * 4, 4))
+
+    for label, data, accept_index, kind in [
+        ("PNG", TEST_PNG, 1, "quadrants"),
+        ("WebP lossless", TEST_WEBP_LOSSLESS, 4, "quadrants"),
+        ("WebP lossy", TEST_WEBP_LOSSY, 4, "red"),
+        ("JPEG", TEST_JPG, 2, "red"),
+    ]:
+        m, by_name = nvn_init_with_image(data, accept_index)
+        ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+        check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == ext,
+              f"external {label}: splash_pixels points at the decoded RGBA buffer")
+        check(by_name["nvnMemoryPoolBuilderSetStorage"][2] == ext and
+              by_name["nvnMemoryPoolBuilderSetStorage"][3] == 640 * 360 * 4,
+              f"external {label}: NVN texture is built over the decoded RGBA buffer")
+        check(m.read32(RECORD + REC_EXT_APP_OPENS) == accept_index,
+              f"external {label}: candidate order reached app:/splash on attempt {accept_index}")
+        check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
+              f"external {label}: app:/ image open does not look like a save probe")
+        if kind == "quadrants":
+            check(pixel(m, ext, 0, 180) == (0, 0, 0, 0) and
+                  pixel(m, ext, 139, 359) == (0, 0, 0, 0) and
+                  pixel(m, ext, 639, 180) == (0, 0, 0, 0),
+                  f"external {label}: non-16:9 square image is pillarboxed with transparent bars")
+            check(pixel(m, ext, 140, 0) == (255, 0, 0, 255) and
+                  pixel(m, ext, 499, 0) == (0, 255, 0, 255),
+                  f"external {label}: top-left red and top-right green survive decode and fit")
+            check(pixel(m, ext, 140, 359) == (0, 0, 255, 255) and
+                  pixel(m, ext, 499, 359) == (255, 255, 0, 128),
+                  f"external {label}: bottom blue and translucent yellow survive decode and fit")
+        else:
+            center = pixel(m, ext, 320, 180)
+            corner = pixel(m, ext, 140, 0)
+            check(center[3] == 255 and center[0] >= 250 and center[1] <= 5 and center[2] <= 5 and
+                  corner[3] == 255 and corner[0] >= 250 and corner[1] <= 5 and corner[2] <= 5,
+                  f"external {label}: solid red decodes and covers the square content area")
+            check(pixel(m, ext, 0, 180) == (0, 0, 0, 0) and
+                  pixel(m, ext, 639, 359) == (0, 0, 0, 0),
+                  f"external {label}: side bars remain transparent")
+
+    m, by_name = nvn_init_with_image(b"not an image", 1)
+    embedded = PLUGIN_BASE + m.sym["splash_image_pixels"]
+    check(m.read32(PLUGIN_BASE + m.sym["splash_pixels"]) == embedded and
+          by_name["nvnMemoryPoolBuilderSetStorage"][2] == embedded,
+          "external image failure falls back to the embedded splash")
+    check(m.read32(RECORD + REC_EXT_APP_OPENS) == 10,
+          "external image failure tries the ten documented candidates before fallback")
+    check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
+          "failed app:/ image probing does not touch the save-probe counters")
+
+    # This is the route the actual Android Forge 2.0.0 build takes:
+    # forge_graphics_registerTexture returns 0, so the overlay uses an ImGui
+    # texture carrier which must copy the externally decoded pixels.
+    m, by_name = nvn_init_with_image(TEST_PNG, 1, register_success=False)
+    ext = PLUGIN_BASE + m.sym["quick_external_splash_pixels"]
+    check(m.read32(RECORD + REC_REG_CALLS) == 1 and
+          m.read32(RECORD + REC_CARRIER_RECT) == 0,
+          "external image + failed NVN registration waits for the ImGui carrier")
+    m.set_title_state(0x07)
+    m.write32(PLUGIN_BASE + m.sym["g_title_object"], TITLE)
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiFreeRender"], count=20_000_000)
+    carrier = m.read32(RECORD + REC_CARRIER_PIXELS)
+    check(carrier != 0 and m.read32(RECORD + REC_CARRIER_REG) == 1 and
+          m.read32(RECORD + REC_IMG_CALLS) == 1,
+          "external image + failed NVN registration registers and draws the carrier")
+    check(bytes(m.mu.mem_read(carrier, 640 * 360 * 4)) ==
+          bytes(m.mu.mem_read(ext, 640 * 360 * 4)),
+          "ImGui carrier copies the externally decoded 640x360 RGBA image")
+
+
 def main():
     check(ELF.is_file(), "built ELF exists")
     test_startup_07()
@@ -2387,6 +2636,7 @@ def main():
     test_overlay()
     test_overlay_opening()
     test_nvn_init()
+    test_external_splash()
     test_fallback_overlay()
     test_fallback_readonly()
     m = Machine()

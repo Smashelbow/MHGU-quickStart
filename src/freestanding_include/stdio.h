@@ -1,0 +1,3 @@
+#ifndef QS_FREESTANDING_STDIO_H
+#define QS_FREESTANDING_STDIO_H
+#endif

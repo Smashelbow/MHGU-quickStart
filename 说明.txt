@@ -1,14 +1,64 @@
-快速启动与秒读档（quickStart）v1.25（程序化确认 Character Select，不再模拟按 A）
+快速启动与秒读档（quickStart）v1.26（romfs 放图，插件自己解码任意比例 PNG/JPG/WebP）
 ==================================================================================
 
 适用：MHGU Recomp 1.2.1（Android） / Forge 2.0.0 / 游戏 main v1.4.0
 插件文件：romfs\nativeNX\plugins\quick_start.nro
 插件显示名：Quick Start (Skip Boot & Fast Save Load)
-module id：MHGU.QuickStart.v26
+module id：MHGU.QuickStart.v27
 项目主页：https://github.com/Smashelbow/MHGU-quickStart
 
-本版变更（v1.25）
-----------------
+本版变更（v1.26：外部启动覆盖图）
+--------------------------------
+- 不需要再使用桌面换图工具、转 raw 或重新编译 NRO。把任意比例的 PNG/JPG/WebP
+  放进 mod 的 `romfs` 根目录，命名为 `splash.png`、`splash.jpg` 或 `splash.webp`，
+  插件启动时自己读取、解码、等比缩放并显示。`.jpeg` 和无扩展名的 `splash` 也支持。
+- 文件位置示例：
+
+    mods\quickStart\romfs\splash.png
+    mods\quickStart\romfs\splash.jpg
+    mods\quickStart\romfs\splash.webp
+
+  必须放在 `romfs` 根目录（与 `nativeNX` 文件夹同级），放在 `quickStart` 根目录
+  不会被游戏的文件系统看到。
+- 插件通过 Forge 的 `app:/` 读取（Forge 2.0.0 把游戏 RomFS 加上 mod 的 `romfs`
+  合并挂载）。候选顺序固定为：
+    app:/splash.png -> splash.jpg -> splash.jpeg -> splash.webp -> splash
+    -> overlay.png -> overlay.jpg -> overlay.jpeg -> overlay.webp -> overlay
+  使用第一个能打开、能读取且能解码的文件；多个文件同时存在时按这个顺序取第一个。
+  文件格式按内容识别，不一定非要和扩展名一致。
+- PNG/JPEG 使用 stb_image，WebP 使用 libwebp 1.3.2 的 decoder-only 源码。
+  解码器和缩放代码全部用软浮点、无 SIMD 编译；最终 ELF 经 Capstone 扫描为
+  **0 条 VFP/NEON 指令**，导入的 Forge 符号仍为原来的 21 个。
+- 缩放规则：保持比例缩到 640×360 以内，居中放置；非 16:9 的部分用透明像素补边，
+  不裁切、不拉伸。例如 2×2 方图会得到 360×360 的内容区，左右各 140 像素透明边。
+- 限制：文件大小 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素 ≤ 16,000,000。超过限制或
+  解码失败时，记录原因并继续尝试下一个候选；全部失败则回退内嵌默认图。
+- 当前不处理 JPEG 的 EXIF 方向标记；手机拍的照片如果方向不对，请先在相册中
+  旋转并另存后再放入。启动图只在启动阶段读取一次，改动图片后需要完全退出游戏并重开。
+- 成功日志：
+    `[quick-start] splash: external image loaded: app:/splash.png
+    (1280x720 -> 640x360 fit; no key input)`（实际是一行）
+  没有可用外部图时：
+    `[quick-start] splash: no usable external splash.png/.jpg/.webp under app:/;
+    using embedded image`（实际是一行）
+  图片损坏时会有 `could not be decoded; using embedded image`，尺寸超限时会有
+  `is WxH; max is ...; using embedded image`。
+- 新增源码：`src/image_decode.c`、`src/freestanding_include\`、
+  `third_party/stb_image.h`、`third_party/libwebp-1.3.2\`（只编译解码所需源）。
+  新增加载顺序、解码像素、透明补边、回退、NVN/ImGui 两条纹理路径的测试。
+- 离线 ARM 模拟测试改为 **311 项全部通过**。外部图测试覆盖 PNG、无损 WebP、
+  有损 WebP、JPEG 的端到端解码与 640×360 缩放，坏图回退、候选顺序、
+  `app:/` 打开不污染存档探测计数，以及本机 Forge 实际走的 ImGui 载体复制路径。
+- 2027-01-01 已在平板实机验证：分别只用 `romfs\splash.png`、`romfs\splash.jpg`、
+  `romfs\splash.webp` 重启，日志均出现
+  `splash: external image loaded: app:/splash.* (1280x720 -> 640x360 fit; no key input)`，
+  截图确认启动黑屏显示测试图。本机 Forge 2.0.0 的
+  `forge_graphics_registerTexture` 仍返回 0，实际走 ImGui 载体回退并显示正确。
+- 旧的“换覆盖图”桌面工具只支持到 v1.25（module v25/v26），对 v1.26 的 v27
+  会拒绝写入；v1.26 起不再需要它。
+
+v1.25 历史修改（本版继续包含）
+----------------------------------
 - 用户反馈：v1.24 已在实机成功（日志两次 Confirm pulse 后自动进入 Wycademy），
   但仍是在模拟按键，不如直接调用带槽位参数的读档函数。继续逆向后的结论：
   游戏没有可直接从插件调用的 `LoadSave(slot)` 公开入口；`system` 存档由标题/存档
@@ -552,7 +602,9 @@ forge_onImGuiFreeRender 的绘制 ABI：
   0x0B 的另一条启动提示路径也会自动推进。没有为图片或开场添加人为等待。
 - 启动提示到片头、片头内部以及片头到标题的过渡都没有渐变（瞬间切到目标色）；如果
   影片本身的画面内容带有渐变，那是视频内容，不是游戏的过渡效果。
-- 不改动存档内容，不改动任何 ARC / 贴图 / GUI 资源文件；mod 目录只有 NRO 与本说明。
+- 不改动存档内容，不改动任何 ARC / 贴图 / GUI 资源文件；mod 目录默认只有 NRO
+  与本说明。v1.26 起用户可以另外放一张自己的启动图（romfs\splash.*），插件只读、
+  不解包也不修改游戏资源；删掉这张图即恢复内嵌默认图。
 - 不向游戏内菜单、New Game 或后续手动 Continue 自动选择存档。仅在启动自动进入
   Continue 且恰好只有 1 个存档时，插件才会把唯一有效槽位设到 title+0x679，并在
   存档选择 UI 期间临时向 system+0x6BFC 注入 Confirm；多存档时不选槽、不注入确认。
@@ -570,6 +622,9 @@ forge_onImGuiFreeRender 的绘制 ABI：
 - 覆盖层图片在 Forge 的 ImGui 层绘制；若 Forge 菜单/覆盖层被其它 mod 禁用或崩溃，
   图片也不会出现。旧 Forge 上若启动早期贴图尚未准备好，会先显示深蓝底，准备好后
   再显示图片；进入 CG（0x0F）后立即停止覆盖。
+- v1.26 外部启动图的支持范围：文件 ≤ 32 MiB，宽、高分别 ≤ 8192，总像素
+  ≤ 16,000,000；保持比例、居中、透明补边；当前不应用 JPEG 的 EXIF 方向。
+  读不到或解码失败时回退内嵌默认图，不会因图片问题阻断启动。
 - 若日志出现 “unexpected title update” / “unexpected fade function” /
   “unexpected transition routine” / “unexpected title confirm branch” /
   “unexpected title Continue branch” /
@@ -580,6 +635,22 @@ forge_onImGuiFreeRender 的绘制 ABI：
 - 健康提示和开场影片是游戏原版内容；Monster Hunter 及相关素材版权归 Capcom 所有，
   本 mod 为非官方粉丝作品。
 
+自定义启动覆盖图（v1.26 起，可选）
+----------------------------------
+- 不做任何桌面转换，直接把一张图片放进 mod 的 `romfs` 根目录（与 `nativeNX`
+  同级），并命名为 `splash.png`、`splash.jpg`、`splash.jpeg` 或 `splash.webp`。
+  例如：`mods\quickStart\romfs\splash.png`。无扩展名的 `splash` 也支持，插件按
+  文件内容识别格式。`overlay.png/.jpg/.jpeg/.webp/overlay` 是备用名。
+- 图片比例任意，插件会自动等比缩放到 640×360，居中并透明补边，不裁切、不拉伸。
+- **必须放在 `romfs` 根目录，不是 `quickStart` 根目录**；放在错误位置时插件
+  看不到，会继续显示内嵌默认图。
+- 不需要重新编译或修改 NRO。改完图片后完全退出并重新启动游戏即可；删掉图片后
+  恢复内嵌默认图。多个候选文件同时存在时，按 `splash.png`、`splash.jpg`、
+  `splash.jpeg`、`splash.webp`、`splash`、`overlay.*` 的顺序取第一个可解码的。
+- 建议优先使用 1280×720 或 1920×1080；插件在启动时同步解码，分辨率越高启动
+  多等一会儿。支持范围（≤32 MiB、宽高≤8192、总像素≤16,000,000）、EXIF 限制、
+  日志和实机验证记录见本说明顶部“本版变更（v1.26）”。
+
 安装 / 卸载
 -----------
 把整个 quickStart 文件夹放到游戏 mods 目录即可（与其它 mod 并存）。
@@ -589,9 +660,10 @@ forge_onImGuiFreeRender 的绘制 ABI：
 
 构建信息
 --------
-NRO 大小：954,368 字节（含内置 640x360 RGBA 启动图片 921,600 字节）
-NRO SHA-256：82e014c36d05810e039990b4494da80034b669bf7d2459d4eb3a56504ea8b0ea
-module id：MHGU.QuickStart.v26
+NRO 大小：1,105,920 字节（含内置 640x360 RGBA 启动图片 921,600 字节，
+另含 PNG/JPEG/WebP 解码器和 921,600 字节外部图工作缓冲）
+NRO SHA-256：ee047463e1054d213d4e0beb30b1d09bea632e2d26ecf40495e62ab5aea0724b
+module id：MHGU.QuickStart.v27
 导入（21 个，均来自本机 Forge 2.0.0）：
   forge_log、forge_graphics_registerTexture、igGetMainViewport、
   igGetForegroundDrawList_Nil、ImDrawList_AddRectFilled、ImDrawList_AddImage、
@@ -600,8 +672,8 @@ module id：MHGU.QuickStart.v26
   igMemAlloc、igMemFree、forge_mem_getMainTextAddr、forge_hook_create、
   forge_fs_mountSaveData、forge_fs_openFile、forge_fs_getFileSize、forge_fs_readFile、
   forge_fs_closeFile、forge_fs_unmountSaveData
-源码、离线测试和说明源文件：.research\quick-start-src\
-离线 ARM 模拟测试：279 项断言全部通过（7 个游戏函数 hook + 3 个内层分支 hook；
+源码、离线测试和说明源文件：GitHub 项目仓库（本机开发副本：.research\quick-start-src\）
+离线 ARM 模拟测试：311 项断言全部通过（7 个游戏函数 hook + 3 个内层分支 hook；
 0x06 CAPCOM 标志得到临时 Confirm 并由原版 handler 清理进入 0x07，玩家输入恢复；
 0x0E 健康提示通过强制 helper 收尾子状态 8 跳过、不注入 Confirm、不修改计时器；
 0x0F CG 不自动确认、不注入/屏蔽输入、不改计时器，玩家 A 经原版 handler 跳到
@@ -633,6 +705,12 @@ Continue 期间仍绕过；
 自定义矩形、igMemAlloc 921600 字节、图片逐字拷贝、ImTextureData 字段推回、
 只读桥拒绝时不注册不绘制并释放缓冲、注册后每帧用 _TexData 全屏绘制，进入 CG
 后停止）。
+v1.26 外部启动图测试：PNG、无损 WebP、有损 WebP、JPEG 小图经 app:/splash.* 读取，
+完成真实解码与 640×360 比例适配；断言 2×2 方图左右各 140 像素透明边、四象限
+RGBA 像素（含 alpha）正确、纯红 JPEG/有损 WebP 内容区居中且侧边透明；坏图回退
+内嵌图并尝试全部 10 个候选，app:/ 打开不计入存档探测；直接 NVN 纹理存储指向
+外部 RGBA 缓冲；直接注册返回 0 时 ImGui 载体复制的 640×360 像素与外部解码缓冲
+完全相等。
 另做了桌面 ImGui 1.92 实验（imgui_carrier_test.cpp）：把同样用 AddCustomRect
 建立的图集纹理 640x360 覆盖为自有像素并注册后，确认它出现在 dd->Textures，
 绘制命令的 GetTexID() 能通过 _TexData->TexID 解析，连续多帧保留，退出销毁正常。

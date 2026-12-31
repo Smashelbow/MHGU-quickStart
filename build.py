@@ -1,9 +1,8 @@
 """Build the quickStart Forge plugin NRO.
 
-Works both in the workspace (.research/quick-start-src -> mods/quickStart) and in
-a standalone checkout (project root -> ./romfs/nativeNX/plugins/).
+Works both in the workspace (.research/quick-start-src -> mods/quickStart) and
+in a standalone checkout (project root -> ./romfs/nativeNX/plugins/).
 """
-
 import os
 from pathlib import Path
 import shutil
@@ -14,11 +13,35 @@ import sys
 PROJECT = Path(__file__).resolve().parent
 SOURCE = PROJECT / "src"
 BUILD = PROJECT / "build"
+THIRD_PARTY = PROJECT / "third_party"
+WEBP = THIRD_PARTY / "libwebp-1.3.2"
+FREESTANDING_INCLUDE = SOURCE / "freestanding_include"
 if (PROJECT / "romfs").is_dir():
     OUTPUT = PROJECT / "romfs" / "nativeNX" / "plugins" / "quick_start.nro"
 else:
     MOD_DIR = PROJECT.parent.parent / "mods" / "quickStart"
     OUTPUT = MOD_DIR / "romfs" / "nativeNX" / "plugins" / "quick_start.nro"
+
+# libwebp decoder-only sources (the encoder and SIMD implementations are not
+# built). random_utils.c is omitted: image_decode.c supplies an integer-only
+# VP8InitRandom, because the stock one does floating-point math and plugin code
+# is executed by Forge's interpreter.
+WEBP_SOURCES = [
+    *[WEBP / "src" / "dec" / name for name in [
+        "alpha_dec.c", "buffer_dec.c", "frame_dec.c", "idec_dec.c", "io_dec.c",
+        "quant_dec.c", "tree_dec.c", "vp8_dec.c", "vp8l_dec.c", "webp_dec.c",
+    ]],
+    *[WEBP / "src" / "dsp" / name for name in [
+        "alpha_processing.c", "cpu.c", "dec.c", "dec_clip_tables.c", "filters.c",
+        "lossless.c", "rescaler.c", "upsampling.c", "yuv.c",
+    ]],
+    *[WEBP / "src" / "utils" / name for name in [
+        "bit_reader_utils.c", "color_cache_utils.c", "filters_utils.c",
+        "huffman_utils.c", "quant_levels_dec_utils.c", "rescaler_utils.c",
+        "thread_utils.c", "utils.c",
+    ]],
+]
+DECODER_SOURCES = [SOURCE / "image_decode.c", *WEBP_SOURCES]
 
 
 def page_aligned(length: int) -> int:
@@ -57,78 +80,115 @@ def elf_to_nro(elf: bytes) -> bytes:
     writable_size = segments[-1][3]
     bss_size = page_aligned(writable_size) - locations[-1]
     struct.pack_into("<4sIII6III", image, 0x10, b"NRO0", 0, len(image), 0, *locations, bss_size, 0)
-    # This is the v1.25 release (plugin module id v26).
-    image[0x40:0x60] = b"MHGU.QuickStart.v26".ljust(32, b"\0")
+    image[0x40:0x60] = b"MHGU.QuickStart.v27".ljust(32, b"\0")
     return bytes(image)
 
 
 def find_tool() -> tuple[str, str]:
-    """Return ("zig", path) or ("gcc", path)."""
     zig_candidates = []
     if os.environ.get("ZIG"):
         zig_candidates.append(Path(os.environ["ZIG"]))
     if shutil.which("zig"):
         zig_candidates.append(Path(shutil.which("zig")))
+    zig_candidates.append(Path(r"C:\gu\.tools\zig\ziglang\zig.exe"))
     for candidate in zig_candidates:
         if candidate.is_file():
             return "zig", str(candidate)
     compiler = os.environ.get("ARM_CC") or shutil.which("arm-none-eabi-gcc")
     if compiler:
         return "gcc", compiler
+    for candidate in (Path(r"C:\gu\.tools\arm-gcc\bin\arm-none-eabi-gcc.exe"),
+                      Path(r"C:\gu\.tools\xpack-arm-none-eabi-gcc\bin\arm-none-eabi-gcc.exe")):
+        if candidate.is_file():
+            return "gcc", str(candidate)
     raise FileNotFoundError("Need zig on PATH (or set ZIG) or ARM_CC / arm-none-eabi-gcc")
+
+
+def compile_file(kind: str, tool: str, flags: list[str], source: Path, obj: Path) -> None:
+    if kind == "zig":
+        cmd = [tool, "cc", *flags, "-c", str(source), "-o", str(obj)]
+    else:
+        cmd = [tool, *flags, "-c", str(source), "-o", str(obj)]
+    subprocess.run(cmd, check=True, cwd=PROJECT)
 
 
 def build() -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     elf = BUILD / "quick_start.elf"
     kind, tool = find_tool()
+
     if kind == "zig":
-        obj_c = BUILD / "quick_start.o"
-        obj_s = BUILD / "nro_start.o"
-        obj_splash = BUILD / "splash_image.o"
-        obj_skip = BUILD / "title_skip.o"
-        common = ["--target=arm-freestanding-eabi", "-mcpu=cortex_a57", "-marm"]
-        subprocess.run([
-            tool, "cc", *common, "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
+        target = ["--target=arm-freestanding-eabi", "-mcpu=cortex_a57", "-marm"]
+        main_flags = [
+            *target, "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
             "-std=c11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin",
             "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
             "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
             "-fvisibility=hidden", "-mtp=soft", "-g0", "-ffunction-sections", "-fdata-sections",
-            "-Wall", "-Wextra", "-Werror", "-c",
-            str(SOURCE / "quick_start.c"), "-o", str(obj_c),
-        ], check=True, cwd=PROJECT)
-        subprocess.run([tool, "cc", *common, "-g0", "-c",
-                        str(SOURCE / "nro_start.S"), "-o", str(obj_s)],
-                       check=True, cwd=PROJECT)
-        subprocess.run([tool, "cc", *common, "-I", str(PROJECT), "-g0", "-c",
-                        str(SOURCE / "splash_image.S"), "-o", str(obj_splash)],
-                       check=True, cwd=PROJECT)
-        subprocess.run([tool, "cc", *common, "-g0", "-c",
-                        str(SOURCE / "title_skip.S"), "-o", str(obj_skip)],
-                       check=True, cwd=PROJECT)
-        subprocess.run([
+            "-Wall", "-Wextra", "-Werror",
+        ]
+        asm_flags = [*target, "-g0"]
+        # Decoder code runs in Forge's interpreter: soft-float + no SIMD keeps
+        # every instruction in the integer subset.
+        decoder_flags = [
+            *target, "-mfloat-abi=soft",
+            "-std=c11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin",
+            "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
+            "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+            "-fvisibility=hidden", "-mtp=soft", "-g0", "-ffunction-sections", "-fdata-sections",
+            "-DNDEBUG", "-w",
+            "-I", str(FREESTANDING_INCLUDE), "-I", str(THIRD_PARTY),
+            "-I", str(WEBP), "-I", str(WEBP / "src"),
+        ]
+        linker = [
             tool, "ld.lld", "-m", "armelf", "-T", str(SOURCE / "nro.ld"),
             "-shared", "--gc-sections", "--hash-style=both",
             "--version-script=" + str(SOURCE / "exports.map"),
             "--build-id=none", "-z", "noexecstack", "-z", "max-page-size=0x1000",
-            str(obj_s), str(obj_splash), str(obj_skip), str(obj_c), "-o", str(elf),
-        ], check=True, cwd=PROJECT)
+        ]
     else:
-        subprocess.run([
-            tool, "-std=c11", "-mcpu=cortex-a57", "-marm",
-            "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-O2", "-fPIC",
-            "-ffreestanding", "-fno-builtin", "-fno-tree-vectorize",
-            "-fno-tree-slp-vectorize", "-fno-stack-protector",
+        main_flags = [
+            "-mcpu=cortex-a57", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
+            "-std=c11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin",
+            "-fno-tree-vectorize", "-fno-tree-slp-vectorize", "-fno-stack-protector",
             "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-            "-fvisibility=hidden", "-nostdlib", "-shared", "-I", str(PROJECT),
+            "-fvisibility=hidden", "-g0", "-ffunction-sections", "-fdata-sections",
             "-Wall", "-Wextra", "-Werror",
-            str(SOURCE / "quick_start.c"), str(SOURCE / "nro_start.S"), str(SOURCE / "splash_image.S"),
-            str(SOURCE / "title_skip.S"),
+        ]
+        asm_flags = ["-mcpu=cortex-a57", "-marm", "-g0"]
+        decoder_flags = [
+            "-mcpu=cortex-a57", "-marm", "-mfloat-abi=soft",
+            "-std=c11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin",
+            "-fno-tree-vectorize", "-fno-tree-slp-vectorize", "-fno-stack-protector",
+            "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+            "-fvisibility=hidden", "-g0", "-ffunction-sections", "-fdata-sections",
+            "-DNDEBUG", "-w",
+            "-I", str(FREESTANDING_INCLUDE), "-I", str(THIRD_PARTY),
+            "-I", str(WEBP), "-I", str(WEBP / "src"),
+        ]
+        linker = [
+            tool, "-nostdlib", "-shared",
             "-Wl,-T," + str(SOURCE / "nro.ld"), "-Wl,--hash-style=both",
             "-Wl,--version-script=" + str(SOURCE / "exports.map"),
-            "-Wl,--build-id=none", "-Wl,-z,noexecstack", "-Wl,-init,init,-fini,fini",
-            "-o", str(elf),
-        ], check=True, cwd=PROJECT)
+            "-Wl,--build-id=none", "-Wl,-z,noexecstack", "-Wl,-init,init", "-Wl,-fini,fini",
+        ]
+
+    objects: list[Path] = []
+    compile_file(kind, tool, main_flags, SOURCE / "quick_start.c", BUILD / "quick_start.o")
+    objects.append(BUILD / "quick_start.o")
+    for name in ["nro_start.S", "splash_image.S", "title_skip.S"]:
+        obj = BUILD / (Path(name).stem + ".o")
+        compile_file(kind, tool, asm_flags, SOURCE / name, obj)
+        objects.append(obj)
+
+    for source in DECODER_SOURCES:
+        obj = BUILD / ("dec_" + source.stem + ".o")
+        compile_file(kind, tool, decoder_flags, source, obj)
+        objects.append(obj)
+
+    subprocess.run([*linker, *[str(obj) for obj in objects], "-o", str(elf)],
+                   check=True, cwd=PROJECT)
+
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     nro = elf_to_nro(elf.read_bytes())
     OUTPUT.write_bytes(nro)

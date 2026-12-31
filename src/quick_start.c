@@ -322,6 +322,10 @@ extern void ImDrawList_AddImage(void *list, u32 skip, u32 tex_data, u32 tex_pad,
 #define SPLASH_WIDTH 640u
 #define SPLASH_HEIGHT 360u
 extern const u8 splash_image_pixels[];
+extern u8 quick_external_splash_pixels[];
+extern bool quick_load_external_splash(void);
+static const u8 *splash_pixels = splash_image_pixels;
+static bool splash_external_tried;
 
 /* Referenced by the naked interior-branch detour in title_skip.S. */
 volatile u32 title_force_confirm_path;
@@ -1261,6 +1265,11 @@ static void splash_create_texture(u32 get_proc_addr, u32 device)
         f_tex_set_stride, f_tex_set_storage, f_tex_init;
 
     splash_attempted = true;
+    if (!splash_external_tried) {
+        splash_external_tried = true;
+        if (quick_load_external_splash())
+            splash_pixels = quick_external_splash_pixels;
+    }
     if (!get_proc_addr || !device) {
         forge_log(2, "[quick-start] splash: no NVN getProcAddress/device; overlay picture disabled");
         return;
@@ -1292,7 +1301,7 @@ static void splash_create_texture(u32 get_proc_addr, u32 device)
 
     u32 pool_builder = (u32)(uintptr_t)splash_pool_builder;
     u32 tex_builder = (u32)(uintptr_t)splash_tex_builder;
-    u32 pixels = (u32)(uintptr_t)splash_image_pixels;
+    u32 pixels = (u32)(uintptr_t)splash_pixels;
     u32 bytes = SPLASH_WIDTH * SPLASH_HEIGHT * 4u;
 
     ((NvnFn1)f_pool_set_defaults)(pool_builder);
@@ -1377,7 +1386,7 @@ static void splash_carrier_try(void)
         forge_log(2, "[quick-start] splash: igMemAlloc(%u) failed; overlay picture disabled", bytes);
         return;
     }
-    src = (const u32 *)(const void *)splash_image_pixels;
+    src = (const u32 *)(const void *)splash_pixels;
     dst = (u32 *)(void *)pixels;
     for (i = 0; i < words; ++i)
         dst[i] = src[i];
