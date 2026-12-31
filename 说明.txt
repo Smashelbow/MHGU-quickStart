@@ -1,14 +1,36 @@
-快速启动与秒读档（quickStart）v1.33（恢复启动覆盖图，仅在 Skip opening movie = ON 时启用）
+快速启动与秒读档（quickStart）v1.34（4K RGBA PNG 低内存原地解滤波）
 ================================================================================
 
 适用：MHGU Recomp 1.2.1（Android） / Forge 2.0.0 / 游戏 main v1.4.0
 插件文件：romfs\nativeNX\plugins\quick_start.nro
 插件显示名：Quick Start (Skip Boot & Fast Save Load)
-module id：MHGU.QuickStart.v34
+module id：MHGU.QuickStart.v35
 项目主页：https://github.com/Smashelbow/MHGU-quickStart
 
-本版变更（v1.33）
-----------------
+本版修复（v1.34：4K RGBA PNG 低内存解码）
+------------------------------------------------
+- v1.33 在平板上读取 3040×1904、8 位 RGBA、4,256,057 字节的 4K PNG 时，解压后的
+  RGBA 数据和过滤后的 RGBA 输出各需 23,152,640 字节；第二次 igMemAlloc 分配失败，
+  stb_image 返回 outofmem，插件按规则跳过该图并回退内嵌默认图，用户图片无法显示。
+- v1.34 对非隔行、8 位、RGBA（PNG color type 6）的 PNG 改走原地解滤波路径：复用
+  解压后的行缓冲区，逐行过滤后紧凑写回，不再申请第二份 23MB 输出缓冲。像素、
+  裁切结果和缓存内容不变；其他格式/其他 PNG 类型仍走原路径。
+- 平板实测（2027-01-01，ON，平板保存的图片为 `Screenshot_20270101-064958.png`）：
+  * 首次扫描 → 解码并写缓存完成：约 6.47 秒；随后可正常显示该 4K 图。
+  * 缓存已存在时，从 `app:/splash: ... entries` 到 `thumbnail cache hit:` 的
+    5 轮耗时：0.145 / 0.139 / 0.151 / 0.138 / 0.143 秒；中位数 0.143 秒，
+    平均 0.143 秒，范围 0.138–0.151 秒。该时间包含读取 4.25MB 原图、计算全文件
+    FNV-1a 32 位内容指纹、读取 921KB 的 640×360 RGBA 缩略图，不是纯哈希指令时间。
+    上一张 1720×1080、971,639 字节小图同一路径日志间隔约 0.041 秒。
+  * 同一 ON 状态/缓存命中口径下，Activity START → auto-Continue 5 轮：
+    5.497 / 5.154 / 5.166 / 5.274 / 5.518 秒；中位数 5.274 秒，平均 5.322 秒，
+    范围 5.154–5.518 秒。与 v1.32 无图片基线 5.248 秒相差 +0.026 秒（5 轮样本，
+    属于正常启动波动，不能全部归因于图片）；仍远低于首次解码等待。
+  * 4K 图的内容指纹为 `b6dba531/4256057`（FNV-1a 32 位/原文件字节数），缓存文件
+    仍为 921,628 字节；截图确认显示的是用户放入的 4K 桌面截图，`[abort]` 0。
+
+v1.33 功能（v1.34 继续保留）
+--------------------------
 - v1.32 的 Forge 英文开关 `Skip opening movie` 保留，默认 OFF。
 - 恢复 v1.30 的启动覆盖图完整方案：读取用户图片、PNG/JPEG/WebP 解码、640×360
   居中铺满裁切、按实际屏幕比例裁切显示、内容指纹缩略图缓存、NVN 纹理和 ImGui
@@ -43,11 +65,11 @@ v1.32 可靠基线
 - 本地发布仓库保留分支 `v1.32-reliable`（commit `11ccf66`），并保留发布包备份
   `C:\gu\quickStart-v1.32-reliable.zip`，SHA-256
   `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`。
-- v1.33 及之前的 v1.28–v1.32 均未推送到 GitHub，未打 git tag，未创建 Release；
+- v1.34 及之前的 v1.28–v1.33 均未推送到 GitHub，未打 git tag，未创建 Release；
   GitHub 最新正式发布仍为 v1.25.0。只有用户明确批准后才能推送。
 
-启动新版耗时对比（2027-01-01 平板实测）
-------------------------------------
+v1.33 小图（1720×1080）耗时对比（2027-01-01 平板实测）
+----------------------------------------------------
 测量方法：每轮先 force-stop，等 1 秒，清空 logcat；用设备 `date` 记录启动命令前
 时间；`monkey` 启动游戏；轮询带 epoch 时间戳的 logcat，直到出现
 `[quick-start] boot: auto-Continue opened`。每次 5 轮取中位数。统计包含游戏正常
@@ -157,7 +179,7 @@ Forge 菜单开关与启动图使用
 开关 ON 且缓存命中时（本机 Forge 2.0.0 走 ImGui 载体回退）：
 
     [quick-start] splash: app:/splash: 1 entries
-    [quick-start] splash: thumbnail cache hit: app:/splash/1767423734242.jpg (1720x1080; content e6479313/971639 bytes; no decode)
+    [quick-start] splash: thumbnail cache hit: app:/splash/Screenshot_20270101-064958.png (3040x1904; content b6dba531/4256057 bytes; no decode)
     [quick-start] splash: forge_graphics_registerTexture failed
     [quick-start] splash: fallback ImGui texture carrier registered (640x360 RGBA8, texdata=04e12f00)
     [quick-start] splash: overlay picture shown during the pre-opening black screen
@@ -198,8 +220,8 @@ OFF 启动时不会出现任何 `[quick-start] splash:` 行。若出现
 构建信息
 --------
 NRO 大小：1,114,112 字节
-NRO SHA-256：befc1045c625aaed2b8233b4bee42be60ceb67ba9e862824a27f503ab1550122
-module id：MHGU.QuickStart.v34
+NRO SHA-256：c1209cf7aa164892c37c443ebccb07fbd63536fcaac3568376400e0dcf4b8907
+module id：MHGU.QuickStart.v35
 导入（31 个）：
   Forge 主机函数（10 个）：forge_log、forge_graphics_registerTexture、
   forge_mem_getMainTextAddr、forge_hook_create、forge_fs_mountSaveData、
@@ -215,22 +237,26 @@ module id：MHGU.QuickStart.v34
 最终 ELF 经 Capstone 扫描为 0 条 VFP/NEON 指令。
 离线 ARM 模拟测试：360 项断言全部通过（覆盖默认 OFF 不扫描/不解码/不读缓存/
 不查询 NVN/不画覆盖层、ON 时覆盖层和外部图片、缓存命中、PNG/JPEG/WebP 解码、
-屏幕比例裁切、7 个游戏函数入口 hook + 3 个内层分支 hook、零/单/多存档、
-Character Select 程序化确认、Continue 快速读档、淡入淡出回调和挂载失败回退）。
+RGBA PNG 的新原地解滤波路径及原有像素结果、屏幕比例裁切、7 个游戏函数入口
+hook + 3 个内层分支 hook、零/单/多存档、Character Select 程序化确认、Continue
+快速读档、淡入淡出回调和挂载失败回退）。
 源码构建：在项目目录运行 `python build.py`（需要 Zig 0.17.1 或 ARM 交叉编译器），
 再运行 `python test_emulation.py`（需要 requirements-dev.txt 中的 Unicorn/Keystone）。
 
-实机验证（2027-01-01，安装 v1.33 后）
-------------------------------------
-- 安装哈希确认：本地、平板和发布树 NRO 均为
-  `befc1045c625aaed2b8233b4bee42be60ceb67ba9e862824a27f503ab1550122`。
-- OFF 启动：日志确认 `option: Skip opening movie = OFF (saved)`、保留开场 CG；
-  `[quick-start] splash:` 行数为 0，缩略图缓存时间未变化；截图显示原版
-  CAPCOM Presents 开场画面。
-- ON 启动：日志出现 `thumbnail cache hit`、`overlay picture shown`、
-  `opening CG skipped by option`；启动阶段截图与 `romfs/splash` 中用户图片的
-  裁切画面一致；随后自动读取唯一角色并进入游戏，`[abort]` 为 0。
-- 耗时对比见上面的 5 轮表格。
+实机验证（2027-01-01，v1.33 与 v1.34）
+--------------------------------------
+- v1.34 安装哈希确认：本地、D:、平板、发布树 NRO 均为
+  `c1209cf7aa164892c37c443ebccb07fbd63536fcaac3568376400e0dcf4b8907`。
+- 门控沿用 v1.33 的实机结论：OFF 启动 `[quick-start] splash:` 行数为 0、保留开场
+  CG；ON 启动出现 `thumbnail cache hit`、`overlay picture shown`、CG 被跳过并自动
+  读取唯一角色，`[abort]` 0。v1.34 的 ON 4K 验证同样通过。
+- v1.33 首次尝试这张 4K PNG 时，日志为
+  `igMemAlloc(23152640) failed` / `stbi_load failed ... outofmem`，随后
+  `no usable image in app:/splash; using embedded image`，没有生成该图的缓存。
+- 修复后（v1.34）首次成功解码并写缓存约 6.47 秒；随后 5 轮全部命中该 4K 图的
+  缓存，`thumbnail cache hit ... (3040x1904; content b6dba531/4256057 bytes;
+  no decode)`，无重新解码；启动阶段截图与用户放入的 4K 桌面截图一致。
+  4K 缓存比对和整次启动数据见上面“本版修复”一节。
 
 许可证
 ------

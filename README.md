@@ -4,7 +4,7 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 跳过启动展示、可选跳过开场动画、在启动黑屏上显示启动图、自动进入主菜单，并加速 Continue 读档。
 
 - 项目名：**MHGU-quickStart**；mod / 安装文件夹名：**quickStart**
-- 当前版本：**v1.33**（module id `MHGU.QuickStart.v34`）
+- 当前版本：**v1.34**（module id `MHGU.QuickStart.v35`）
 - 目标游戏：MHGU **1.4.0**（Android 版 MHGU Recomp **1.2.1** 实机环境）
 - 插件接口：Forge **2.0.0**
 - 本仓库不包含游戏本体、ROM 或密钥，需自备正版游戏。
@@ -13,7 +13,26 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 
 > 非官方粉丝作品，与 Capcom 没有任何关联。Monster Hunter 名称、logo 及游戏素材版权归 Capcom 所有。
 
-## v1.33 变更：覆盖图恢复，只在 `Skip opening movie` 为 ON 时启用
+## v1.34 修复：4K RGBA PNG 低内存原地解滤波
+
+平板上的这张 4K 图实际为 **3040×1904、8 位 RGBA、4,256,057 字节的 PNG**
+（`romfs/splash/Screenshot_20270101-064958.png`）。v1.33 解码时，PNG 解压后的 RGBA
+缓冲和过滤后的 RGBA 输出缓冲各需 23,152,640 字节，平板上第二次 `igMemAlloc` 返回
+失败，`stb_image` 报 `outofmem`，插件只能跳过该图并回退内嵌默认图。
+
+v1.34 对**非隔行、8 位、RGBA（PNG color type 6）**的 PNG 复用解压后的行缓冲区，
+原地完成逐行解滤波并紧凑写回，不再申请第二份 23MB 像素缓冲；像素结果、居中裁切、
+内容指纹和缩略图缓存内容不变。其他格式和其他 PNG 类型仍走原路径。
+
+- v1.33 失败前耗时约 3.15 秒，然后回退内嵌图，没有生成该 4K 图的缓存。
+- v1.34 启用低内存路径后的首次“扫描 → 解码并写缓存完成”约 **6.47 秒**，随后 4K 图
+  可正常显示；后续启动不再解码。
+- 缓存命中时，读取 4.25MB 原图 + 全文件 FNV-1a 指纹 + 读取 921KB 缩略图的 5 轮
+  中位数为 **0.143 秒**。完整数据见下面的“4K 大图实测”。
+- 平板最终安装 v1.34 后，启动阶段截取的覆盖层画面与用户放入的 4K 桌面截图一致，
+  `[abort]` 为 0。
+
+## v1.33：覆盖图恢复（v1.34 继续保留）
 
 v1.33 恢复了 v1.30 的**完整启动图方案**：用户图片目录扫描、PNG/JPEG/WebP 解码、640×360
 居中铺满裁切、按实际视口宽高比显示、内容指纹缩略图缓存、NVN 纹理和 ImGui 载体纹理回退。
@@ -40,7 +59,7 @@ v1.33 恢复了 v1.30 的**完整启动图方案**：用户图片目录扫描、
 - v1.32 的 NRO 为 28,672 字节，SHA-256
   `06ffa200a1eb9be337920c5f4846534611ffd32840b28c68e4f576d03d547d67`，module id
   `MHGU.QuickStart.v33`，16 个导入，完全不含图片代码、解码器、覆盖层或缓存。
-- v1.28–v1.33 均**没有 push 到 GitHub，没有打 git tag，也没有创建 Release**。
+- v1.28–v1.34 均**没有 push 到 GitHub，没有打 git tag，也没有创建 Release**。
   GitHub 最新正式发布仍为 v1.25.0；只有用户明确批准后才会发布后续版本。
 
 ## 功能
@@ -129,6 +148,30 @@ Forge 2.0.0 会把 mod 的 `romfs` 层叠到游戏 RomFS 上；插件 ON 时列�
 本次当前 1720×1080 图的 `option:` 到 `thumbnail cache hit:` 日志间隔为 **0.041 秒**
 （含目录扫描、读取原图计算指纹和读取缓存）；覆盖图的图片处理时间远小于整次启动差。
 v1.33 安装后首次 ON 启动已命中旧缓存，本次没有重测首次解码。
+
+### 4K 大图实测（v1.34，2027-01-01）
+
+- 图片：`romfs/splash/Screenshot_20270101-064958.png`，3040×1904，8 位 RGBA PNG，
+  4,256,057 字节，内容指纹 `b6dba531/4256057`。
+- 首次解码并写缓存：启用低内存原地解滤波后约 **6.47 秒**（v1.33 在约 3.15 秒时
+  `igMemAlloc(23152640)` 失败并回退内嵌图）。下表是缓存已存在后的 5 轮；每轮都
+  记录到 `thumbnail cache hit ... (3040x1904; content b6dba531/4256057 bytes;
+  no decode)`，没有重新解码。
+- 方法、开关 ON、存档状态与上面的 v1.33 小图测试相同；每轮仍是 force-stop、
+  清空 logcat、monkey 启动、轮询 `auto-Continue opened`，每项 5 轮。
+
+| 指标（秒） | 5 轮 | 中位数 | 平均 | 范围 |
+|---|---|---|---|---|
+| `option:` / `splash entries` → `cache hit` | 0.145 / 0.139 / 0.151 / 0.138 / 0.143 | **0.143** | 0.143 | 0.138–0.151 |
+| Activity START → auto-Continue | 5.497 / 5.154 / 5.166 / 5.274 / 5.518 | **5.274** | 5.322 | 5.154–5.518 |
+| launch 命令 → auto-Continue | 5.670 / 5.324 / 5.343 / 5.435 / 5.691 | 5.435 | 5.493 | 5.324–5.691 |
+| quickStart NRO 加载日志 → auto-Continue | 3.332 / 3.109 / 3.194 / 3.259 / 3.251 | 3.251 | 3.229 | 3.109–3.332 |
+
+`cache hit` 这一行包含读取 4.25MB 原图、计算全文件 FNV-1a 32 位内容指纹、读取
+921KB 的 640×360 RGBA 缩略图，**不是纯哈希指令时间**。上一张 1720×1080、971,639
+字节小图的同一日志间隔约 0.041 秒；4K 大图约慢 0.10 秒。4K 缓存命中时整次启动
+中位数 5.274 秒，比 v1.32 无图片代码基线 5.248 秒高 0.026 秒（5 轮样本，属于正常
+波动范围，不能全部归因于图片）。
 
 ## 存档、设置与只读保证
 
@@ -247,32 +290,33 @@ python test_emulation.py
 - `test_emulation.py` 需要先运行 `build.py` 生成 `build/quick_start.elf`。
 - 当前代码为 **360/360** 项检查通过；共 **7 个函数入口 hook + 3 个内层分支 hook = 10 个 hook**。
 - 测试覆盖：默认 OFF 与 CG 保留、OFF 时不扫描图片/不解码/不读缓存/不查 NVN/不建载体/
-  不画覆盖层、ON 时覆盖层和外部图片、缓存命中、PNG/JPEG/WebP 解码、屏幕比例裁切、
+  不画覆盖层、ON 时覆盖层和外部图片、缓存命中、PNG/JPEG/WebP 解码、RGBA PNG 原地解
+  滤波及原有像素结果、屏幕比例裁切、
   Forge UI 点击 ON/OFF、16 字节偏好写入与 Flush、重启读取、损坏/截断回退、ON 时 CG
   自动跳过并自动 Continue、CAPCOM 标志、健康提示、标题/主菜单程序化分支、零/单/多角色
   路由、Character Select 程序化确认、Continue 读档加速、淡入淡出回调、挂载失败回退、
   输入掩码恢复。
 - 导入集合为 10 个 Forge 主机符号、13 个 ImGui 函数、8 个 `nn::fs` 函数，共 **31 个**。
-- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.33 已在平板验证：
+- 离线测试验证插件代码与补丁逻辑，但不能替代真机加载测试。v1.33/v1.34 已在平板验证：
   OFF 启动 `[quick-start] splash:` 行数为 0 且保留开场 CG；ON 启动确认缓存命中、
-  `overlay picture shown`、CG 被跳过并自动读取唯一角色；截图确认覆盖图为用户图片的
-  裁切画面；`[abort]` 为 0。
+  `overlay picture shown`、CG 被跳过并自动读取唯一角色，`[abort]` 0。v1.34 另外确认
+  3040×1904 RGBA PNG 能解码、写缓存并显示，后续 5 轮均命中 4K 缓存且不重新解码。
 
 ## 当前版本文件
 
 - NRO：**1,114,112** 字节
-  - SHA-256：`befc1045c625aaed2b8233b4bee42be60ceb67ba9e862824a27f503ab1550122`
-  - module id：`MHGU.QuickStart.v34`
+  - SHA-256：`c1209cf7aa164892c37c443ebccb07fbd63536fcaac3568376400e0dcf4b8907`
+  - module id：`MHGU.QuickStart.v35`
   - 导入 31 个：10 个 Forge 主机函数；13 个 ImGui 函数（含 `igCheckbox` /
     `igTextWrapped`、NVN 覆盖层和载体纹理入口）；8 个 `nn::fs` 函数
     （`MountSdCard` / `OpenFile` / `CreateFile` / `WriteFile` / `CloseFile` /
     `OpenDirectory` / `ReadDirectory` / `CloseDirectory`）
   - Capstone 扫描：**0 条 VFP/NEON 指令**。
-- `quickStart.zip`：**728,281** 字节
-  - SHA-256：`5850d45013078bed7d080f213fa062217a953af8c582bf8ad81fa7c2be4edb03`
+- `quickStart.zip`：**729,274** 字节
+  - SHA-256：`8747a731aeed65dc95d9ef574f6f79f7f2d5f1d37ef0ee3fa0e7ba7d85097db6`
   - 内容：`quickStart/说明.txt`、`quickStart/romfs/nativeNX/plugins/quick_start.nro`
-- `说明.txt`：**15,742** 字节
-  - SHA-256：`7670233ed45dbaaf368276c2fe6575e3276b35c6fe3e029aca2cfbe053543f46`
+- `说明.txt`：**18,406** 字节
+  - SHA-256：`4f3fd94ae9eb7bae119305053a935bf8bc7d19aaeaf689364423284e2c6799dd`
 
 ## 文件结构
 
@@ -339,6 +383,18 @@ With exactly one used save slot it automates Continue, Character Select and the 
 character?" prompt through the game's own UI state machine, with no simulated A input. Zero saves
 stay at the Main Menu; multiple saves leave slot selection to the player.
 
+**v1.34 fixes a 4K RGBA PNG out-of-memory fallback.** A 3040×1904, 8-bit RGBA PNG
+(4,256,057 bytes) failed in v1.33 when a second 23,152,640-byte RGBA buffer could not be
+allocated from Forge's guest heap; the plugin skipped it and used the embedded image.
+v1.34 now performs in-place PNG unfiltering for non-interlaced 8-bit RGBA (color type 6),
+reusing the expanded row buffer and compacting each row back into place. Pixels, crop,
+content hash and thumbnail are unchanged; other formats and PNG types keep the old path.
+The fixed image decodes and writes its cache in about 6.47 s on first use, then hits the
+cache without decoding. Five cached launches measured 0.145 / 0.139 / 0.151 / 0.138 / 0.143 s
+(median 0.143 s) between `option:`/`splash entries` and `thumbnail cache hit:`; that interval
+includes reading the 4.25MB source, the full-file FNV-1a hash and reading the 921KB thumbnail.
+Activity START → auto-Continue was 5.497 / 5.154 / 5.166 / 5.274 / 5.518 s (median 5.274 s).
+
 **v1.33 restores the complete v1.30 startup-image feature, gated by the `Skip opening movie`
 checkbox.** The checkbox is OFF by default and still saves immediately to the app-private
 `sdmc:/quickstart_options.bin` for the next full restart. When ON, the plugin scans
@@ -354,7 +410,7 @@ reuse the thumbnail without decoding.
 
 **v1.32 is retained as the reliable image-free baseline** on local branch `v1.32-reliable`
 (commit `11ccf66`), with its package backed up as `C:\gu\quickStart-v1.32-reliable.zip`
-(SHA-256 `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`). v1.28–v1.33 have
+(SHA-256 `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`). v1.28–v1.34 have
 not been pushed or released. The latest GitHub release remains v1.25.0.
 
 Measured on the same tablet with the same `Skip opening movie` ON state, five force-stop/relaunch
@@ -366,11 +422,11 @@ the first v1.33 ON run (no decode); the measured image processing between the `o
 launch variation and must not all be attributed to the overlay. Earlier v1.30 measurements for a
 1280×720 image were about 0.94 s for the first decode and 0.011 s for a content-hash cache hit.
 
-The v1.33 NRO is **1,114,112 bytes** (SHA-256
-`befc1045c625aaed2b8233b4bee42be60ceb67ba9e862824a27f503ab1550122`), module id
-`MHGU.QuickStart.v34`, imports **31** functions (10 Forge, 13 ImGui, 8 `nn::fs`), with **0**
-VFP/NEON instructions. Offline tests: **360/360**. `quickStart.zip` is **728,281 bytes**
-(SHA-256 `5850d45013078bed7d080f213fa062217a953af8c582bf8ad81fa7c2be4edb03`). Android MHGU 1.4.0 +
+The v1.34 NRO is **1,114,112 bytes** (SHA-256
+`c1209cf7aa164892c37c443ebccb07fbd63536fcaac3568376400e0dcf4b8907`), module id
+`MHGU.QuickStart.v35`, imports **31** functions (10 Forge, 13 ImGui, 8 `nn::fs`), with **0**
+VFP/NEON instructions. Offline tests: **360/360**. `quickStart.zip` is **729,274 bytes**
+(SHA-256 `8747a731aeed65dc95d9ef574f6f79f7f2d5f1d37ef0ee3fa0e7ba7d85097db6`). Android MHGU 1.4.0 +
 Forge 2.0.0 is the only tested environment.
 
 The embedded game names and artwork remain the property of their respective owners; Monster
