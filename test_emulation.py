@@ -152,6 +152,8 @@ STUB_FADE_IN_ORIG = STUB_BASE + 0x1800
 STUB_FADE_OUT_ORIG = STUB_BASE + 0x1900
 STUB_TRANSITION_ORIG = STUB_BASE + 0x2100
 STUB_TRANSITION_CALLBACK = STUB_BASE + 0x2200
+STUB_UI = STUB_BASE + 0x2500
+STUB_SDK_FAIL = STUB_BASE + 0x2540
 STUB_GFX_REG = STUB_BASE + 0x1A00
 STUB_VIEWPORT = STUB_BASE + 0x1B00
 STUB_DRAWLIST = STUB_BASE + 0x1B40
@@ -477,6 +479,13 @@ class Machine:
             "movt r3, #0x3a70\n"
             "cmp r1, r3\n"
             "beq fs_open_app_path\n"
+            # The plug-in's own splash preference lives on sdmc:.  The tests
+            # do not configure one, so fail this open without counting it as a
+            # save-probe open (the game-save probes use other paths).
+            "movw r3, #0x6473\n"
+            "movt r3, #0x636d\n"  # "sdmc" little-endian
+            "cmp r1, r3\n"
+            "beq fs_open_app_fail\n"
             f"movw r5, {lo16(RECORD + REC_SAVE_OPENS)}\n"
             f"movt r5, {hi16(RECORD + REC_SAVE_OPENS)}\n"
             "ldr r0, [r5]\n"
@@ -990,6 +999,11 @@ class Machine:
             "str r0, [r1, #0x14c]\n"
             "bx lr", STUB_TRANSITION_CALLBACK))
 
+        # v1.27: cimgui primitives for the in-Forge picker, and the game-SDK
+        # nn::fs calls used for directory listing / the preference store.
+        m.mem_write(STUB_UI, asm("mov r0, #0\nbx lr", STUB_UI))
+        m.mem_write(STUB_SDK_FAIL, asm("mov r0, #1\nbx lr", STUB_SDK_FAIL))
+
         m.mem_write(STUB_POSE_ORIG, asm(
             f"movw r1, {lo16(RECORD)}\n"
             f"movt r1, {hi16(RECORD)}\n"
@@ -1251,6 +1265,19 @@ class Machine:
             "ImDrawList_AddRectFilled": STUB_RECT,
             "ImDrawList_AddImage": STUB_ADDIMAGE,
             "igRegisterFontAtlas": STUB_REG_ATLAS,
+            "igButton": STUB_UI,
+            "igText": STUB_UI,
+            "igTextWrapped": STUB_UI,
+            "igTextDisabled": STUB_UI,
+            "igSeparator": STUB_UI,
+            "_ZN2nn2fs10CreateFileEPKcx": STUB_SDK_FAIL,
+            "_ZN2nn2fs11MountSdCardEPKc": STUB_SDK_FAIL,
+            "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci": STUB_SDK_FAIL,
+            "_ZN2nn2fs13ReadDirectoryEPxPNS0_14DirectoryEntryENS0_15DirectoryHandleEx": STUB_SDK_FAIL,
+            "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE": STUB_SDK_FAIL,
+            "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci": STUB_SDK_FAIL,
+            "_ZN2nn2fs9CloseFileENS0_10FileHandleE": STUB_SDK_FAIL,
+            "_ZN2nn2fs9WriteFileENS0_10FileHandleExPKvjRKNS0_11WriteOptionE": STUB_SDK_FAIL,
         }
         imports = dynamic_imports(elf)
         assert set(imports.values()) == set(stubs), imports
@@ -1357,8 +1384,13 @@ def test_startup_07():
     check(m.read32(RECORD + REC_HOOKS) == 10,
           "startup: seven function-entry hooks and three interior branch hooks installed")
     check(m.sym["forge_onInit"] != 0 and m.sym["forge_onUpdate"] != 0, "plugin lifecycle symbols present")
-    check(m.sym.get("forge_onNvnInit", 0) != 0 and m.sym.get("forge_onImGuiFreeRender", 0) != 0,
-          "overlay entry points exported")
+    check(m.sym.get("forge_onNvnInit", 0) != 0 and m.sym.get("forge_onImGuiFreeRender", 0) != 0 and
+          m.sym.get("forge_onImGuiRender", 0) != 0,
+          "overlay and Forge plugin menu entry points exported")
+    # With the test's IgButton stub returning false, the Forge menu callback
+    # must be a harmless no-op (it must not throw or open an uninitialised
+    # directory view).
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiRender"])
     check(m.mu.mem_read(PARAMS, 2) == b"\x02\x00", "ABI version is 2.0")
     name = bytes(m.mu.mem_read(PARAMS + 6, 48)).split(b"\0", 1)[0].decode("latin1")
     check(name == "Quick Start (Skip Boot & Fast Save Load)", "plugin name set")

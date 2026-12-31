@@ -28,6 +28,7 @@ extern int forge_fs_openFile(const char *path, u32 mode, u32 *out_handle);
 extern int forge_fs_getFileSize(u32 handle, s64 *out_size);
 extern int forge_fs_readFile(u32 handle, s64 offset, void *buffer, u32 size);
 extern void forge_fs_closeFile(u32 handle);
+extern const char *quick_selected_splash_path(void);
 
 /* ------------------------------------------------------------------ libc subset */
 void *memcpy(void *dst, const void *src, size_t n)
@@ -407,6 +408,45 @@ static int qs_decode_and_fit(const u8 *data, u32 size,
     return 1;
 }
 
+static bool qs_try_external_path(const char *path)
+{
+    u32 handle = 0;
+    s64 file_size = 0;
+    u8 *file_data;
+    int w = 0, h = 0;
+
+    if (!forge_fs_openFile(path, 1u, &handle))
+        return false;
+    if (!forge_fs_getFileSize(handle, &file_size) ||
+        file_size <= 0 || (u64)file_size > QS_MAX_FILE_BYTES) {
+        forge_log(2, "[quick-start] splash: external image %s has invalid size; skipped", path);
+        forge_fs_closeFile(handle);
+        return false;
+    }
+    file_data = (u8 *)igMemAlloc((u32)file_size);
+    if (!file_data) {
+        forge_log(2, "[quick-start] splash: external image %s is too big to allocate; skipped", path);
+        forge_fs_closeFile(handle);
+        return false;
+    }
+    if (!forge_fs_readFile(handle, 0, file_data, (u32)file_size)) {
+        forge_log(2, "[quick-start] splash: external image %s read failed; skipped", path);
+        igMemFree(file_data);
+        forge_fs_closeFile(handle);
+        return false;
+    }
+    forge_fs_closeFile(handle);
+
+    if (qs_decode_and_fit(file_data, (u32)file_size, path, &w, &h)) {
+        igMemFree(file_data);
+        forge_log(1, "[quick-start] splash: external image loaded: %s (%dx%d -> 640x360 fit; no key input)",
+                  path, w, h);
+        return true;
+    }
+    igMemFree(file_data);
+    return false;
+}
+
 bool quick_load_external_splash(void)
 {
     static const char *const candidates[] = {
@@ -421,44 +461,21 @@ bool quick_load_external_splash(void)
         "app:/overlay.webp",
         "app:/overlay"
     };
+    const char *selected;
     u32 i;
+
+    selected = quick_selected_splash_path();
+    if (selected && selected[0]) {
+        if (qs_try_external_path(selected))
+            return true;
+        forge_log(2, "[quick-start] splash: saved image %s could not be used; trying automatic splash.*",
+                  selected);
+    }
 
     for (i = 0; i < (u32)(sizeof(candidates) / sizeof(candidates[0])); ++i) {
         const char *path = candidates[i];
-        u32 handle = 0;
-        s64 file_size = 0;
-        u8 *file_data;
-        int w = 0, h = 0;
-
-        if (!forge_fs_openFile(path, 1u, &handle))
-            continue;
-        if (!forge_fs_getFileSize(handle, &file_size) ||
-            file_size <= 0 || (u64)file_size > QS_MAX_FILE_BYTES) {
-            forge_log(2, "[quick-start] splash: external image %s has invalid size; skipped", path);
-            forge_fs_closeFile(handle);
-            continue;
-        }
-        file_data = (u8 *)igMemAlloc((u32)file_size);
-        if (!file_data) {
-            forge_log(2, "[quick-start] splash: external image %s is too big to allocate; skipped", path);
-            forge_fs_closeFile(handle);
-            continue;
-        }
-        if (!forge_fs_readFile(handle, 0, file_data, (u32)file_size)) {
-            forge_log(2, "[quick-start] splash: external image %s read failed; skipped", path);
-            igMemFree(file_data);
-            forge_fs_closeFile(handle);
-            continue;
-        }
-        forge_fs_closeFile(handle);
-
-        if (qs_decode_and_fit(file_data, (u32)file_size, path, &w, &h)) {
-            igMemFree(file_data);
-            forge_log(1, "[quick-start] splash: external image loaded: %s (%dx%d -> 640x360 fit; no key input)",
-                      path, w, h);
+        if (qs_try_external_path(path))
             return true;
-        }
-        igMemFree(file_data);
     }
     forge_log(1, "[quick-start] splash: no usable external splash.png/.jpg/.webp under app:/; using embedded image");
     return false;
