@@ -4,14 +4,15 @@ Runs the built ELF against recording forge_* stubs in Unicorn and checks:
 - hook installation and target word validation
 - CAPCOM startup logo 0x06 gets temporary Confirm and runs the original handler
 - health notice 0x0e is skipped through the original helper's done sub-state
-- opening CG 0x0f is NOT auto-skipped; the player's A passes through to it
+- opening CG 0x0f is NOT auto-skipped by default; the player's A passes through
+- Forge Plugin UI "Skip opening movie": default OFF, ON skips 0x0f and continues
 - title screen 0x10 is skipped programmatically (no key injected) via an interior branch hook
 - inner branch detour reproduces the original tst/beq and can force the confirm path
 - main-menu Continue (state 0x11 -> 0x13) is forced through a second interior branch hook
 - save-slot probe through Forge fs: 0 saves -> Main Menu, 1 -> auto Continue/auto load,
   multiple -> auto Continue with the save-slot selection left to the player
 - alternate startup notice 0x0b timer cleared plus temporary Confirm
-- temporary Confirm injection only in states 0x06 / 0x0b (never 0x0f or 0x10)
+- temporary Confirm injection only in states 0x06 / 0x0b, plus optional 0x0f
 - one-shot boot skip ending at the Main Menu after the CG is skipped
 - fade transitions completed through the original transition update (callbacks intact)
 - fade-busy bypass during Continue save loading; real value during boot
@@ -87,7 +88,13 @@ REC_EXT_ACCEPT_INDEX = 0x384
 REC_EXT_IMAGE_PRESENT = 0x388
 REC_EXT_IMAGE_SIZE = 0x38C
 REC_EXT_IMAGE_ADDR = 0x390
-REC_EXT_BUMP = 0x3A0
+REC_OPTION_CLICK = 0x3A0
+REC_OPTION_TOGGLE = 0x3A4
+REC_OPTION_WRITES = 0x3A8
+REC_OPTION_FLUSH = 0x3AC
+REC_OPTION_FILE = 0x3B0
+REC_OPTION_PRESENT = 0x3C0
+REC_OPTION_SIZE = 0x3C4
 REC_REG_CALLS = 0x180
 REC_REG_TEX = 0x184
 REC_REG_VIEW = 0x188
@@ -173,7 +180,8 @@ STUB_BUMP_ALLOC = STUB_BASE + 0x2080
 STUB_FS_OPEN = STUB_BASE + 0x0800
 STUB_FS_SIZE = STUB_BASE + 0x0900
 STUB_FS_READ = STUB_BASE + 0x0A00
-STUB_FS_CLOSE = STUB_BASE + 0x0B00
+# The read stub needs more than 0x100 bytes after the option-file branch.
+STUB_FS_CLOSE = STUB_BASE + 0x2B00
 STUB_FS_MOUNT = STUB_BASE + 0x0C00
 STUB_FS_UNMOUNT = STUB_BASE + 0x0D00
 STUB_FS_OPEN_DIR = STUB_BASE + 0x2500
@@ -182,8 +190,12 @@ STUB_FS_CLOSE_DIR = STUB_BASE + 0x2700
 STUB_FS_MOUNT_SD = STUB_BASE + 0x2800
 STUB_FS_CREATE = STUB_BASE + 0x2820
 STUB_FS_OPEN_SD = STUB_BASE + 0x2840
-STUB_FS_WRITE = STUB_BASE + 0x2860
+# The recording write stub is larger than the other SDK stubs; keep it clear of
+# the adjacent close/allocation slots.
+STUB_FS_WRITE = STUB_BASE + 0x2A00
 STUB_FS_CLOSE_SD = STUB_BASE + 0x2880
+STUB_UI = STUB_BASE + 0x2900
+STUB_CHECKBOX = STUB_BASE + 0x2940
 STUB_SAVE_UI_ORIG = STUB_BASE + 0x0E00
 NVN_STUB_BASE = STUB_BASE + 0x3000
 NVN_GETPROC = NVN_STUB_BASE + 0x00
@@ -389,7 +401,7 @@ class Machine:
         self.write32(RECORD + REC_EXT_IMAGE_PRESENT, 0)
         self.write32(RECORD + REC_EXT_IMAGE_SIZE, 0)
         self.write32(RECORD + REC_EXT_IMAGE_ADDR, EXTIMAGE_BASE)
-        self.write32(RECORD + REC_EXT_BUMP, 0)
+        self.write32(RECORD + REC_OPTION_CLICK, 0)
 
         m.mem_write(STUB_MAIN, asm(
             f"movw r0, {lo16(MAIN_BASE)}\n"
@@ -490,6 +502,12 @@ class Machine:
             "movt r3, #0x3a70\n"
             "cmp r1, r3\n"
             "beq fs_open_app_path\n"
+            # App-private option files use sdmc:.  They are not savedata and
+            # must never be counted as save-probe opens.
+            "movw r3, #0x6473\n"
+            "movt r3, #0x636d\n"
+            "cmp r1, r3\n"
+            "beq fs_open_sdmc_path\n"
             f"movw r5, {lo16(RECORD + REC_SAVE_OPENS)}\n"
             f"movt r5, {hi16(RECORD + REC_SAVE_OPENS)}\n"
             "ldr r0, [r5]\n"
@@ -529,6 +547,16 @@ class Machine:
             "mov r0, #0x5b\n"
             "str r0, [r4]\n"
             "mov r0, #1\n"
+            "pop {r4, r5, pc}\n"
+            "fs_open_sdmc_path:\n"
+            f"movw r3, {lo16(RECORD + REC_OPTION_PRESENT)}\n"
+            f"movt r3, {hi16(RECORD + REC_OPTION_PRESENT)}\n"
+            "ldr r3, [r3]\n"
+            "cmp r3, #0\n"
+            "beq fs_open_app_fail\n"
+            "mov r0, #0x5c\n"
+            "str r0, [r4]\n"
+            "mov r0, #1\n"
             "pop {r4, r5, pc}", STUB_FS_OPEN))
 
         m.mem_write(STUB_FS_SIZE, asm(
@@ -536,6 +564,8 @@ class Machine:
             "mov r4, r1\n"
             "cmp r0, #0x5b\n"
             "beq fs_size_ext\n"
+            "cmp r0, #0x5c\n"
+            "beq fs_size_option\n"
             f"movw r0, {lo16(RECORD + REC_SAVE_SIZE_OK)}\n"
             f"movt r0, {hi16(RECORD + REC_SAVE_SIZE_OK)}\n"
             "ldr r0, [r0]\n"
@@ -559,6 +589,15 @@ class Machine:
             "mov r0, #0\n"
             "str r0, [r4, #4]\n"
             "mov r0, #1\n"
+            "pop {r4, pc}\n"
+            "fs_size_option:\n"
+            f"movw r0, {lo16(RECORD + REC_OPTION_SIZE)}\n"
+            f"movt r0, {hi16(RECORD + REC_OPTION_SIZE)}\n"
+            "ldr r0, [r0]\n"
+            "str r0, [r4]\n"
+            "mov r0, #0\n"
+            "str r0, [r4, #4]\n"
+            "mov r0, #1\n"
             "pop {r4, pc}", STUB_FS_SIZE))
 
         m.mem_write(STUB_FS_READ, asm(
@@ -566,6 +605,8 @@ class Machine:
             "ldr r4, [sp, #16]\n"  # buffer (STK0 at the call)
             "cmp r0, #0x5b\n"
             "beq fs_read_ext\n"
+            "cmp r0, #0x5c\n"
+            "beq fs_read_option\n"
             f"movw r0, {lo16(RECORD + REC_SAVE_READ_OK)}\n"
             f"movt r0, {hi16(RECORD + REC_SAVE_READ_OK)}\n"
             "ldr r0, [r0]\n"
@@ -614,6 +655,23 @@ class Machine:
             "b fs_read_ext_loop\n"
             "fs_read_ext_done:\n"
             "mov r0, #1\n"
+            "pop {r4, r5, r6, pc}\n"
+            "fs_read_option:\n"
+            f"movw r5, {lo16(RECORD + REC_OPTION_FILE)}\n"
+            f"movt r5, {hi16(RECORD + REC_OPTION_FILE)}\n"
+            f"movw r6, {lo16(RECORD + REC_OPTION_SIZE)}\n"
+            f"movt r6, {hi16(RECORD + REC_OPTION_SIZE)}\n"
+            "ldr r6, [r6]\n"
+            "mov r1, #0\n"
+            "fs_read_option_loop:\n"
+            "cmp r1, r6\n"
+            "bhs fs_read_option_done\n"
+            "ldrb r2, [r5, r1]\n"
+            "strb r2, [r4, r1]\n"
+            "add r1, r1, #1\n"
+            "b fs_read_option_loop\n"
+            "fs_read_option_done:\n"
+            "mov r0, #1\n"
             "pop {r4, r5, r6, pc}", STUB_FS_READ))
 
         m.mem_write(STUB_FS_CLOSE, asm("bx lr", STUB_FS_CLOSE))
@@ -623,13 +681,58 @@ class Machine:
         m.mem_write(STUB_FS_OPEN_DIR, asm("mov r0, #1\nbx lr", STUB_FS_OPEN_DIR))
         m.mem_write(STUB_FS_READ_DIR, asm("mov r0, #1\nbx lr", STUB_FS_READ_DIR))
         m.mem_write(STUB_FS_CLOSE_DIR, asm("mov r0, #0\nbx lr", STUB_FS_CLOSE_DIR))
-        # Default private-thumbnail-cache stubs fail safely.  External-image
-        # tests install Python hooks that emulate an sdmc cache file.
+        # App-private option storage stubs.  sdmc is not the game save area;
+        # these always succeed and record the exact 16-byte option file.
         m.mem_write(STUB_FS_MOUNT_SD, asm("mov r0, #0\nbx lr", STUB_FS_MOUNT_SD))
-        m.mem_write(STUB_FS_CREATE, asm("mov r0, #1\nbx lr", STUB_FS_CREATE))
-        m.mem_write(STUB_FS_OPEN_SD, asm("mov r0, #1\nbx lr", STUB_FS_OPEN_SD))
-        m.mem_write(STUB_FS_WRITE, asm("mov r0, #1\nbx lr", STUB_FS_WRITE))
+        m.mem_write(STUB_FS_CREATE, asm("mov r0, #0\nbx lr", STUB_FS_CREATE))
+        m.mem_write(STUB_FS_OPEN_SD, asm(
+            "mov r1, #0x61\n"
+            "str r1, [r0]\n"
+            "mov r0, #0\n"
+            "bx lr", STUB_FS_OPEN_SD))
+        m.mem_write(STUB_FS_WRITE, asm(
+            "push {r4, r5, r6, lr}\n"
+            # AAPCS: handle r0; s64 offset aligns to r2:r3; then buffer,
+            # size and option pointer are stack arguments.
+            "ldr r4, [sp, #16]\n"  # option data buffer
+            "ldr r5, [sp, #20]\n"  # u32 size
+            f"movw r6, {lo16(RECORD + REC_OPTION_FILE)}\n"
+            f"movt r6, {hi16(RECORD + REC_OPTION_FILE)}\n"
+            "mov r1, #0\n"
+            "opt_write_loop:\n"
+            "cmp r1, r5\n"
+            "bhs opt_write_done\n"
+            "ldrb r2, [r4, r1]\n"
+            "strb r2, [r6, r1]\n"
+            "add r1, r1, #1\n"
+            "b opt_write_loop\n"
+            "opt_write_done:\n"
+            f"movw r1, {lo16(RECORD + REC_OPTION_WRITES)}\n"
+            f"movt r1, {hi16(RECORD + REC_OPTION_WRITES)}\n"
+            "ldr r2, [r1]\n"
+            "add r2, r2, #1\n"
+            "str r2, [r1]\n"
+            "ldr r2, [sp, #24]\n"  # const WriteOption*
+            "ldr r2, [r2]\n"
+            f"movw r1, {lo16(RECORD + REC_OPTION_FLUSH)}\n"
+            f"movt r1, {hi16(RECORD + REC_OPTION_FLUSH)}\n"
+            "str r2, [r1]\n"
+            "mov r0, #0\n"
+            "pop {r4, r5, r6, pc}", STUB_FS_WRITE))
         m.mem_write(STUB_FS_CLOSE_SD, asm("mov r0, #0\nbx lr", STUB_FS_CLOSE_SD))
+        # Forge Plugin UI text/checkbox stubs: do not draw, checkbox unchecked.
+        m.mem_write(STUB_UI, asm("mov r0, #0\nbx lr", STUB_UI))
+        m.mem_write(STUB_CHECKBOX, asm(
+            "push {r4, lr}\n"
+            "mov r4, r1\n"  # bool *value
+            f"movw r3, {lo16(RECORD + REC_OPTION_TOGGLE)}\n"
+            f"movt r3, {hi16(RECORD + REC_OPTION_TOGGLE)}\n"
+            "ldr r2, [r3]\n"
+            "strb r2, [r4]\n"
+            f"movw r3, {lo16(RECORD + REC_OPTION_CLICK)}\n"
+            f"movt r3, {hi16(RECORD + REC_OPTION_CLICK)}\n"
+            "ldr r0, [r3]\n"
+            "pop {r4, pc}", STUB_CHECKBOX))
 
         # Forge requires a save mount around any savedata:/ access. Record both
         # calls so tests can check that every probe pairs them and that a failed
@@ -1265,6 +1368,13 @@ class Machine:
             "forge_fs_closeFile": STUB_FS_CLOSE,
             "forge_fs_mountSaveData": STUB_FS_MOUNT,
             "forge_fs_unmountSaveData": STUB_FS_UNMOUNT,
+            "igCheckbox": STUB_CHECKBOX,
+            "igTextWrapped": STUB_UI,
+            "_ZN2nn2fs11MountSdCardEPKc": STUB_FS_MOUNT_SD,
+            "_ZN2nn2fs10CreateFileEPKcx": STUB_FS_CREATE,
+            "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci": STUB_FS_OPEN_SD,
+            "_ZN2nn2fs9WriteFileENS0_10FileHandleExPKvjRKNS0_11WriteOptionE": STUB_FS_WRITE,
+            "_ZN2nn2fs9CloseFileENS0_10FileHandleE": STUB_FS_CLOSE_SD,
         }
         imports = dynamic_imports(elf)
         assert set(imports.values()) == set(stubs), imports
@@ -1373,6 +1483,14 @@ def test_startup_07():
     check(m.sym["forge_onInit"] != 0 and m.sym["forge_onUpdate"] != 0, "plugin lifecycle symbols present")
     check(m.sym.get("forge_onNvnInit", 0) == 0 and m.sym.get("forge_onImGuiFreeRender", 0) == 0,
           "overlay entry points removed")
+    check(m.sym.get("forge_onImGuiRender", 0) != 0,
+          "Forge Plugin UI entry point exported for the option checkbox")
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiRender"])
+    check(m.mu.mem_read(PLUGIN_BASE + m.sym["quick_skip_opening_enabled"], 1) == b"\x00" and
+          m.mu.mem_read(PLUGIN_BASE + m.sym["quick_skip_opening_loaded"], 1) == b"\x01",
+          "Skip opening movie option defaults to OFF when no preference exists")
+    check(m.read32(RECORD + REC_SAVE_OPENS) == 0,
+          "reading the app-private option is not counted as a save probe")
     check(m.mu.mem_read(PARAMS, 2) == b"\x02\x00", "ABI version is 2.0")
     name = bytes(m.mu.mem_read(PARAMS + 6, 48)).split(b"\0", 1)[0].decode("latin1")
     check(name == "Quick Start (Skip Boot & Fast Save Load)", "plugin name set")
@@ -1550,6 +1668,116 @@ def test_cg_not_autoskip():
           "player's A reaches the opening CG handler unmodified")
     check(m.read32(SYSTEM + 0x6BFC) == 0x2000,
           "player's held A remains after the CG skip")
+
+
+def test_skip_opening_option():
+    # Option ON: the opening CG receives one temporary Confirm, just like the
+    # historical v1.2 skip.  The original CG handler then enters 0x10, and the
+    # normal title/save routing continues automatically into single-save load.
+    m = Machine()
+    m.mu.mem_write(PLUGIN_BASE + m.sym["quick_skip_opening_enabled"], b"\x01")
+    m.mu.mem_write(PLUGIN_BASE + m.sym["quick_skip_opening_loaded"], b"\x01")
+    m.write32(RECORD + REC_SAVE_FLAGS, 0x00000100)  # exactly one used save (slot 1)
+    m.set_title_state(0x0F)
+    m.write32(TITLE + 0x68, 0x42F00000)  # CG's own wait timer
+    m.write32(SYSTEM + 0x6BFC, 0x1234)
+    m.title_update()
+    check(m.title_state() == 0x10,
+          "option ON: opening CG is skipped into title state 0x10")
+    check((m.read32(RECORD + REC_TITLE_STATE) & 0xFF) == 0x0F and
+          m.read32(RECORD + REC_TITLE_INPUT) == (0x1234 | 0x2000),
+          "option ON: original CG handler runs its skip path on temporary Confirm")
+    check(m.read32(SYSTEM + 0x6BFC) == 0x1234,
+          "option ON: player input is restored after the CG auto-skip")
+    check(m.read32(TITLE + 0x68) == 0x42F00000,
+          "option ON: CG wait timer is not modified by the skip")
+
+    m.title_update()
+    check(m.title_state() == 0x13,
+          "option ON: one save is routed straight into Continue after the CG skip")
+    check(m.read32(RECORD + REC_SAVE_OPENS) >= 1 and
+          m.read32(RECORD + REC_SAVE_MOUNTS) == 1 and
+          m.read32(RECORD + REC_SAVE_UNMOUNTS) == 1,
+          "option ON: existing save probe runs once and still touches only savedata")
+
+
+def test_skip_opening_persistence():
+    m = Machine()
+    enabled = PLUGIN_BASE + m.sym["quick_skip_opening_enabled"]
+    loaded = PLUGIN_BASE + m.sym["quick_skip_opening_loaded"]
+    check(m.mu.mem_read(enabled, 1) == b"\x00" and m.mu.mem_read(loaded, 1) == b"\x00",
+          "option storage: plugin starts with no loaded preference and OFF")
+
+    # Click the Forge Plugin UI checkbox while it is OFF.  The checkbox stub
+    # returns clicked=true and sets the out value to ON.
+    m.write32(RECORD + REC_OPTION_TOGGLE, 1)
+    m.write32(RECORD + REC_OPTION_CLICK, 1)
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiRender"])
+    image = bytes(m.mu.mem_read(RECORD + REC_OPTION_FILE, 16))
+    check(image == b"QSOP\x01\x01" + b"\x00" * 10,
+          "option storage: UI click ON writes the 16-byte versioned sdmc file")
+    on_image = image
+    check(m.mu.mem_read(enabled, 1) == b"\x01" and m.mu.mem_read(loaded, 1) == b"\x01",
+          "option storage: ON is active immediately in the plugin and saved for next launch")
+    check(m.read32(RECORD + REC_OPTION_WRITES) == 1 and
+          m.read32(RECORD + REC_OPTION_FLUSH) == 1,
+          "option storage: write is flushed exactly once")
+    check(m.read32(RECORD + REC_SAVE_OPENS) == 0 and
+          m.read32(RECORD + REC_SAVE_MOUNTS) == 0,
+          "option storage: sdmc preference writes never touch savedata or save counters")
+
+    # Click again: checkbox stub sets the out value to OFF and the complete
+    # preference is rewritten with enabled=0.
+    m.write32(RECORD + REC_OPTION_TOGGLE, 0)
+    m.call(PLUGIN_BASE + m.sym["forge_onImGuiRender"])
+    image = bytes(m.mu.mem_read(RECORD + REC_OPTION_FILE, 16))
+    check(image == b"QSOP\x01\x00" + b"\x00" * 10,
+          "option storage: UI click OFF rewrites enabled to zero")
+    check(m.mu.mem_read(enabled, 1) == b"\x00" and
+          m.read32(RECORD + REC_OPTION_WRITES) == 2,
+          "option storage: OFF is active immediately and written again")
+
+    # A new launch reads the saved ON file back through Forge's sdmc layer and
+    # arms the actual CG skip; no manual plugin-global writes are involved.
+    m2 = Machine()
+    m2.mu.mem_write(RECORD + REC_OPTION_FILE, on_image)
+    m2.write32(RECORD + REC_OPTION_PRESENT, 1)
+    m2.write32(RECORD + REC_OPTION_SIZE, 16)
+    m2.call(PLUGIN_BASE + m2.sym["forge_onImGuiRender"])
+    check(m2.mu.mem_read(enabled, 1) == b"\x01" and
+          m2.mu.mem_read(loaded, 1) == b"\x01",
+          "option storage: next launch reads the saved ON preference")
+    check(m2.read32(RECORD + REC_SAVE_OPENS) == 0 and
+          m2.read32(RECORD + REC_SAVE_MOUNTS) == 0,
+          "option storage: reading the sdmc file is not a savedata access")
+    m2.set_title_state(0x0F)
+    m2.write32(TITLE + 0x68, 0x42F00000)
+    m2.write32(SYSTEM + 0x6BFC, 0x1234)
+    m2.title_update()
+    check(m2.title_state() == 0x10 and
+          m2.read32(RECORD + REC_TITLE_INPUT) == (0x1234 | 0x2000),
+          "option storage: saved ON preference skips the CG on a fresh launch")
+
+    # Invalid magic is rejected and must fall back to OFF.
+    m3 = Machine()
+    m3.mu.mem_write(RECORD + REC_OPTION_FILE, b"BAD!\x01\x01" + b"\x00" * 10)
+    m3.write32(RECORD + REC_OPTION_PRESENT, 1)
+    m3.write32(RECORD + REC_OPTION_SIZE, 16)
+    m3.call(PLUGIN_BASE + m3.sym["forge_onImGuiRender"])
+    check(m3.mu.mem_read(enabled, 1) == b"\x00" and
+          m3.mu.mem_read(loaded, 1) == b"\x01" and
+          m3.read32(RECORD + REC_OPTION_WRITES) == 0,
+          "option storage: invalid magic falls back to OFF without rewriting")
+
+    # Wrong length is rejected as well.
+    m4 = Machine()
+    m4.mu.mem_write(RECORD + REC_OPTION_FILE, on_image)
+    m4.write32(RECORD + REC_OPTION_PRESENT, 1)
+    m4.write32(RECORD + REC_OPTION_SIZE, 15)
+    m4.call(PLUGIN_BASE + m4.sym["forge_onImGuiRender"])
+    check(m4.mu.mem_read(enabled, 1) == b"\x00" and
+          m4.mu.mem_read(loaded, 1) == b"\x01",
+          "option storage: a truncated preference falls back to OFF")
 
 
 def test_title_direct_skip():
@@ -2203,6 +2431,8 @@ def main():
     test_capcom_logo()
     test_health_notice_skip()
     test_cg_not_autoskip()
+    test_skip_opening_option()
+    test_skip_opening_persistence()
     test_title_direct_skip()
     test_branch_detour()
     test_continue_branch_detour()

@@ -3,9 +3,9 @@
 Works both in the workspace (.research/quick-start-src -> mods/quickStart) and
 in a standalone checkout (project root -> ./romfs/nativeNX/plugins/).
 
-quickStart only contains the boot skip and save-load fast path.  The old
-startup-overlay image, image decoders, and thumbnail cache were removed in
-v1.31.
+quickStart contains the boot skip, save-load fast path, and a default-OFF
+"Skip opening movie" option in Forge's Plugin UI.  The old startup-overlay
+image, image decoders, and thumbnail cache were removed in v1.31.
 """
 import os
 from pathlib import Path
@@ -60,7 +60,7 @@ def elf_to_nro(elf: bytes) -> bytes:
     writable_size = segments[-1][3]
     bss_size = page_aligned(writable_size) - locations[-1]
     struct.pack_into("<4sIII6III", image, 0x10, b"NRO0", 0, len(image), 0, *locations, bss_size, 0)
-    image[0x40:0x60] = b"MHGU.QuickStart.v32".ljust(32, b"\0")
+    image[0x40:0x60] = b"MHGU.QuickStart.v33".ljust(32, b"\0")
     return bytes(image)
 
 
@@ -134,6 +134,9 @@ def build() -> None:
     objects: list[Path] = []
     obj = BUILD / "quick_start.o"
     compile_file(kind, tool, main_flags, SOURCE / "quick_start.c", obj)
+    objects.append(obj)
+    obj = BUILD / "skip_option.o"
+    compile_file(kind, tool, main_flags, SOURCE / "skip_option.c", obj)
     objects.append(obj)
     for name in ["nro_start.S", "title_skip.S"]:
         obj = BUILD / (Path(name).stem + ".o")

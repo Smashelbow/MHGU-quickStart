@@ -34,9 +34,13 @@
  *     - state 0x0e has its helper sub-state forced to 8 BEFORE the original
  *       update. The helper closes title GUI 3 and returns 1, so the title
  *       machine immediately enters 0x0f; the health notice is never opened;
- *     - state 0x0f (the opening CG) is intentionally NOT modified. No Confirm
- *       is injected and no timer is touched, so the CG plays normally and the
- *       original handler remains responsible for skipping on a player's A;
+ *     - state 0x0f (the opening CG) is normally NOT modified. No Confirm is
+ *       injected and no timer is touched, so the CG plays normally and the
+ *       original handler remains responsible for skipping on a player's A.
+ *       The default-OFF "Skip opening movie" option (Forge Plugin UI) adds a
+ *       temporary Confirm here when enabled; the original CG handler performs
+ *       its own skip and enters 0x10, then the normal title/save routing
+ *       continues automatically;
  *     - state 0x10 is the game's own title screen. It is skipped WITHOUT
  *       injecting any key: the handler's inner "Confirm pressed" branch
  *       (0x87BBEC tst r5,r6 / beq 0x87D384, two words) is hooked and the
@@ -105,6 +109,8 @@ extern int forge_fs_readFile(u32 handle, s64 offset, void *buffer, u32 size);
 extern void forge_fs_closeFile(u32 handle);
 extern bool forge_fs_mountSaveData(void);
 extern void forge_fs_unmountSaveData(void);
+extern bool quick_skip_opening_get(void);
+extern void quick_skip_opening_menu(void);
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -307,6 +313,7 @@ static bool logged_confirm_06;
 static bool logged_health_skip;
 static bool logged_cg_seen;
 static bool logged_cg_done;
+static bool logged_cg_auto_skip;
 static bool logged_notice_seen;
 static bool logged_notice_auto;
 static bool logged_title_skip;
@@ -541,6 +548,7 @@ static u32 title_update_detour(u32 title)
 {
     u32 before, outer, injected_system = 0, saved_input = 0;
     bool injected = false, auto_continue_attempt = false;
+    bool skip_opening = quick_skip_opening_get();
     u32 result, after, after_outer;
 
     charselect_force_confirm = 0u;
@@ -597,7 +605,10 @@ static u32 title_update_detour(u32 title)
 
     if (boot_skip && outer == STATE_CG && !logged_cg_seen) {
         logged_cg_seen = true;
-        forge_log(1, "[quick-start] boot: opening CG reached (state 0f); auto-Confirm disabled, original A-skip active");
+        if (skip_opening)
+            forge_log(1, "[quick-start] boot: opening CG reached (state 0f); Skip opening movie is ON, auto-Confirm armed");
+        else
+            forge_log(1, "[quick-start] boot: opening CG reached (state 0f); auto-Confirm disabled, original A-skip active");
     }
 
     /* The CG finished (or the player skipped it with A) and state 0x10 is the
@@ -663,14 +674,18 @@ static u32 title_update_detour(u32 title)
 
     /* Press A automatically on the CAPCOM startup logo (state 0x06) and the
      * alternate startup health notice (state 0x0B). State 0x0F is the opening
-     * CG and is deliberately NOT touched: it must play normally, and the
-     * player's A is left to the original state handler so A can skip it.
+     * CG and is normally deliberately NOT touched: it must play normally, and
+     * the player's A is left to the original state handler so A can skip it.
+     * Only when the default-OFF "Skip opening movie" option is enabled does it
+     * get a temporary Confirm, making the original CG handler run its own skip
+     * path and enter 0x10. The opening CG timer is still not modified.
      * State 0x10 (the title screen) is skipped programmatically through the
      * interior branch hook below, not by injecting Confirm. Only if that hook
      * could not be installed does 0x10 fall back to the temporary Confirm. The
      * startup notice's own timer is cleared below as well. The player's real
      * input is restored after the update. */
     if (boot_skip && (outer == STATE_CAPCOM_LOGO || outer == STATE_NOTICE ||
+                      (outer == STATE_CG && skip_opening) ||
                       (outer == STATE_TITLE_SCREEN && !title_branch_installed))) {
         u32 system = system_object();
         if (system) {
@@ -685,6 +700,11 @@ static u32 title_update_detour(u32 title)
                     if (!logged_confirm_06) {
                         logged_confirm_06 = true;
                         forge_log(1, "[quick-start] boot: CAPCOM startup logo auto-skipped (state 06 -> 07)");
+                    }
+                } else if (outer == STATE_CG && skip_opening) {
+                    if (!logged_cg_auto_skip) {
+                        logged_cg_auto_skip = true;
+                        forge_log(1, "[quick-start] boot: opening CG skipped by option (state 0f, Confirm injected)");
                     }
                 }
             }
@@ -1437,4 +1457,12 @@ EXPORT void forge_onUpdate(float dt)
             forge_log(1, "[quick-start] save-load fast mode ended (maximum duration)");
         }
     }
+}
+
+/* Forge's Plugin UI section asks plugins to draw here.  Only the persistent
+ * "Skip opening movie" checkbox belongs to this plugin; the old image picker
+ * and startup overlay are gone. */
+EXPORT void forge_onImGuiRender(void)
+{
+    quick_skip_opening_menu();
 }
