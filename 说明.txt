@@ -6,6 +6,7 @@
 插件显示名：Quick Start (Skip Boot & Fast Save Load)
 module id：MHGU.QuickStart.v35
 项目主页：https://github.com/Smashelbow/MHGU-quickStart
+发布标签：v1.34.0
 
 本版修复（v1.34：4K RGBA PNG 低内存解码）
 ------------------------------------------------
@@ -28,6 +29,9 @@ module id：MHGU.QuickStart.v35
     属于正常启动波动，不能全部归因于图片）；仍远低于首次解码等待。
   * 4K 图的内容指纹为 `b6dba531/4256057`（FNV-1a 32 位/原文件字节数），缓存文件
     仍为 921,628 字节；截图确认显示的是用户放入的 4K 桌面截图，`[abort]` 0。
+- 分发包附带一张可替换的样本启动图 `romfs\splash\mhgu_title.png`（640×360，蓝底
+  MHGU 标题图，与内嵌默认图同一画面）。它只用于示例，可保留、替换或删除；删除后
+  没有其它可用图片时仍回退内嵌默认图。
 
 v1.33 功能（v1.34 继续保留）
 --------------------------
@@ -65,8 +69,9 @@ v1.32 可靠基线
 - 本地发布仓库保留分支 `v1.32-reliable`（commit `11ccf66`），并保留发布包备份
   `C:\gu\quickStart-v1.32-reliable.zip`，SHA-256
   `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`。
-- v1.34 及之前的 v1.28–v1.33 均未推送到 GitHub，未打 git tag，未创建 Release；
-  GitHub 最新正式发布仍为 v1.25.0。只有用户明确批准后才能推送。
+- v1.34 已于 2027-01-01 发布（tag `v1.34.0`）；v1.28–v1.33 为未单独发布的中间版本。
+  GitHub 最新正式发布为 v1.34.0（此前为 v1.25.0）：
+  https://github.com/Smashelbow/MHGU-quickStart/releases/tag/v1.34.0
 
 v1.33 小图（1720×1080）耗时对比（2027-01-01 平板实测）
 ----------------------------------------------------
@@ -142,14 +147,19 @@ v1.33 小图（1720×1080）耗时对比（2027-01-01 平板实测）
 
     mods\quickStart\romfs\nativeNX\plugins\quick_start.nro
 
-本版发布 zip 只包含：
+本版发布 zip 包含：
 
     quickStart\说明.txt
     quickStart\romfs\nativeNX\plugins\quick_start.nro
+    quickStart\romfs\splash\mhgu_title.png
 
-启动图是可选的：已有 `mods\quickStart\romfs\splash\` 和图片会继续使用；没有图片时
-回退内嵌默认图。旧的图片、`originals` 和缓存文件请保留，不要为了升级而删除。
-升级时只需替换 `说明.txt` 和 NRO；已经保存的开关偏好仍在应用私有目录里。
+本版附带样本图 `mods\quickStart\romfs\splash\mhgu_title.png`。启动图是可选的：
+可以把它换成自己的图，也可以保留样本或删除样本；没有可用图片时回退内嵌默认图。
+已有 `mods\quickStart\romfs\splash\` 和图片会继续使用。多个有效图时实际使用哪张
+由目录枚举顺序决定，所以已有自己图片时不要同时保留样本图。旧的图片、`originals`
+和缓存文件请保留，不要为了升级而删除。
+升级时替换 `说明.txt` 和 NRO 即可；如果已有自己的启动图，不要复制样本图，以免
+改变实际选中的图片。已经保存的开关偏好仍在应用私有目录里。
 卸载时删除或改名 `mods\quickStart` 文件夹，完全退出并重开游戏后生效。
 
 Forge 菜单开关与启动图使用
@@ -161,10 +171,12 @@ Forge 菜单开关与启动图使用
    `Skip opening movie = ON/OFF`。
 5. **完全退出并重新打开游戏**（只回到标题不算重启）后生效。OFF 时打开 CG，
    也不加载覆盖图；ON 时先显示启动图，到 CG 状态后隐藏并跳过 CG。
-6. 要换启动图：把任意文件名的 PNG/JPEG/WebP 放入
+6. 发布包附带样本图 `mods\quickStart\romfs\splash\mhgu_title.png`。要换启动图：
+   用自己的 PNG/JPEG/WebP 替换样本（或删除样本后再放自己的图），放入
    `mods\quickStart\romfs\splash\`（不要放 `quickStart` 根目录或 `romfs` 根目录，
    不扫描子文件夹），完全退出并重开游戏。多张有效图时实际使用哪张由目录枚举
-   顺序决定；第一张不可用时会继续尝试下一张。只有 ON 才会读取启动图。
+   顺序决定；第一张不可用时会继续尝试下一张。已有自己的图片时不要同时保留样本。
+   只有 ON 才会读取启动图。
 
 预期日志
 --------
@@ -222,6 +234,8 @@ OFF 启动时不会出现任何 `[quick-start] splash:` 行。若出现
 NRO 大小：1,114,112 字节
 NRO SHA-256：c1209cf7aa164892c37c443ebccb07fbd63536fcaac3568376400e0dcf4b8907
 module id：MHGU.QuickStart.v35
+发布包样本图：romfs\splash\mhgu_title.png（640×360 PNG，581,886 字节）
+样本图 SHA-256：ba39b6c0eb15e862269db29d443f701a7dd85b1e1fa74ac5bd9ceec29be241a2
 导入（31 个）：
   Forge 主机函数（10 个）：forge_log、forge_graphics_registerTexture、
   forge_mem_getMainTextAddr、forge_hook_create、forge_fs_mountSaveData、

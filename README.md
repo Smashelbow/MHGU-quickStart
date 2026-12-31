@@ -4,7 +4,8 @@ MHGU（Monster Hunter Generations Ultimate）Android 版 Recomp 的 Forge 插件
 跳过启动展示、可选跳过开场动画、在启动黑屏上显示启动图、自动进入主菜单，并加速 Continue 读档。
 
 - 项目名：**MHGU-quickStart**；mod / 安装文件夹名：**quickStart**
-- 当前版本：**v1.34**（module id `MHGU.QuickStart.v35`）
+- 当前版本：**v1.34**（tag `v1.34.0`，module id `MHGU.QuickStart.v35`）
+- 发布页：<https://github.com/Smashelbow/MHGU-quickStart/releases/tag/v1.34.0>
 - 目标游戏：MHGU **1.4.0**（Android 版 MHGU Recomp **1.2.1** 实机环境）
 - 插件接口：Forge **2.0.0**
 - 本仓库不包含游戏本体、ROM 或密钥，需自备正版游戏。
@@ -31,6 +32,9 @@ v1.34 对**非隔行、8 位、RGBA（PNG color type 6）**的 PNG 复用解压�
   中位数为 **0.143 秒**。完整数据见下面的“4K 大图实测”。
 - 平板最终安装 v1.34 后，启动阶段截取的覆盖层画面与用户放入的 4K 桌面截图一致，
   `[abort]` 为 0。
+- 发布包附带一张可替换的样本启动图 `romfs/splash/mhgu_title.png`（640×360，
+  蓝底 MHGU 标题图，581,886 字节，与内嵌默认图同一画面）。它只是示例，可保留、
+  替换或删除；没有其它可用图片时仍回退内嵌默认图。
 
 ## v1.33：覆盖图恢复（v1.34 继续保留）
 
@@ -59,8 +63,8 @@ v1.33 恢复了 v1.30 的**完整启动图方案**：用户图片目录扫描、
 - v1.32 的 NRO 为 28,672 字节，SHA-256
   `06ffa200a1eb9be337920c5f4846534611ffd32840b28c68e4f576d03d547d67`，module id
   `MHGU.QuickStart.v33`，16 个导入，完全不含图片代码、解码器、覆盖层或缓存。
-- v1.28–v1.34 均**没有 push 到 GitHub，没有打 git tag，也没有创建 Release**。
-  GitHub 最新正式发布仍为 v1.25.0；只有用户明确批准后才会发布后续版本。
+- v1.34 已于 2027-01-01 发布（tag `v1.34.0`）；v1.28–v1.33 为未单独发布到
+  GitHub 的中间版本。GitHub 最新正式发布为 v1.34.0，此前为 v1.25.0。
 
 ## 功能
 
@@ -86,6 +90,7 @@ v1.33 恢复了 v1.30 的**完整启动图方案**：用户图片目录扫描、
 不需要桌面工具、转 raw 或重新编译。在 mod 里使用专用文件夹（没有就新建），把图片放进去：
 
 ```text
+mods/quickStart/romfs/splash/mhgu_title.png   # 发布包附带的可替换样本
 mods/quickStart/romfs/splash/my-picture.png
 mods/quickStart/romfs/splash/any name
 mods/quickStart/romfs/splash/无扩展名也可以
@@ -93,6 +98,8 @@ mods/quickStart/romfs/splash/无扩展名也可以
 
 Forge 2.0.0 会把 mod 的 `romfs` 层叠到游戏 RomFS 上；插件 ON 时列举 `app:/splash/`，
 按游戏返回的目录枚举顺序把普通文件交给解码器，第一张能读取且成功解码的图片就会被使用。
+发布包自带的 `mhgu_title.png` 是 640×360 的 MHGU 标题图样本，可保留、替换或删除。
+如果 `romfs/splash/` 里已经有自己的图片，不要同时保留样本图，避免多张有效图改变实际选中的图片。
 
 - **支持格式**：PNG、JPEG、WebP（有损/无损）。PNG/JPEG 用 `stb_image`，WebP 用
   libwebp 1.3.2 的 decoder-only 源码。
@@ -189,24 +196,29 @@ v1.33 安装后首次 ON 启动已命中旧缓存，本次没有重测首次解�
 
 1. 从 [Releases](https://github.com/Smashelbow/MHGU-quickStart/releases/latest) 下载 `quickStart.zip`。
 2. 解压到游戏使用的 `mods` 目录，最终至少应有：
-   `mods/quickStart/romfs/nativeNX/plugins/quick_start.nro`。
-3. 可选：已有 `mods/quickStart/romfs/splash/` 会继续使用；需要换图时把任意文件名的
-   PNG/JPEG/WebP 放进该目录。没有图片时回退内嵌默认图。旧的图片、`originals` 和缓存
-   文件请保留，不要为了升级而删除。
+   `mods/quickStart/romfs/nativeNX/plugins/quick_start.nro`。发布包还包含
+   `mods/quickStart/说明.txt` 和样本图 `mods/quickStart/romfs/splash/mhgu_title.png`。
+3. 启动图可选：想换图时，用任意文件名的 PNG/JPEG/WebP 替换样本，或删除样本后放进
+   自己的图片。已有自己的图片时不要同时保留样本图，因为多张有效图的实际选择由目录
+   枚举顺序决定。没有图片时回退内嵌默认图。旧的图片、`originals` 和缓存文件请保留，
+   不要为了升级而删除；如果已有自己的启动图，升级时只需复制 NRO 和 `说明.txt`，不必
+   复制样本图。
 4. 完全退出并重开游戏。默认开关 OFF，覆盖图不工作、开场 CG 保留。
 5. 游戏内按 Android 返回键或齿轮 → **Settings → Mods & Cheats → Forge menu (plugins)
    → Plugin UI** → 点击 **`Skip opening movie`**。默认不勾选（OFF）；点击即保存，下次
    完全退出重开生效。ON 时才会读取并显示启动图，同时跳过 CG。
 
-本版 zip 只包含：
+本版 zip 包含：
 
 ```text
 quickStart/说明.txt
 quickStart/romfs/nativeNX/plugins/quick_start.nro
+quickStart/romfs/splash/mhgu_title.png
 ```
 
 不需要桌面换图工具或任何额外配置。卸载时删除或改名 `mods/quickStart` 文件夹，再完全
-退出并重开游戏。升级时只替换 `说明.txt` 和 NRO；已经保存的开关偏好仍在应用私有目录。
+退出并重开游戏。升级时只替换 `说明.txt` 和 NRO 即可；如果已有自己的启动图，不要
+复制样本图，以免多张有效图改变实际选择。已经保存的开关偏好仍在应用私有目录。
 
 ## 预期日志
 
@@ -312,11 +324,14 @@ python test_emulation.py
     （`MountSdCard` / `OpenFile` / `CreateFile` / `WriteFile` / `CloseFile` /
     `OpenDirectory` / `ReadDirectory` / `CloseDirectory`）
   - Capstone 扫描：**0 条 VFP/NEON 指令**。
-- `quickStart.zip`：**729,274** 字节
-  - SHA-256：`8747a731aeed65dc95d9ef574f6f79f7f2d5f1d37ef0ee3fa0e7ba7d85097db6`
-  - 内容：`quickStart/说明.txt`、`quickStart/romfs/nativeNX/plugins/quick_start.nro`
-- `说明.txt`：**18,406** 字节
-  - SHA-256：`4f3fd94ae9eb7bae119305053a935bf8bc7d19aaeaf689364423284e2c6799dd`
+- `quickStart.zip`：**1,311,863** 字节
+  - SHA-256：`bd7be16f072f1badf388059b9c7879d778143138ec0b3b0680730647a13524c5`
+  - 内容：`quickStart/说明.txt`、`quickStart/romfs/nativeNX/plugins/quick_start.nro`、
+    `quickStart/romfs/splash/mhgu_title.png`
+- `说明.txt`：**19,528** 字节
+  - SHA-256：`e3dbbb93a7950617b4bfd3b1328c7b26ccac953c863a04fc9c8e1565936dd385`
+- 样本图 `romfs/splash/mhgu_title.png`：**581,886** 字节（640×360 PNG）
+  - SHA-256：`ba39b6c0eb15e862269db29d443f701a7dd85b1e1fa74ac5bd9ceec29be241a2`
 
 ## 文件结构
 
@@ -345,12 +360,17 @@ MHGU-quickStart/
 │  └─ freestanding_include/         无 libc 构建所需头文件
 ├─ tests/imgui_carrier_test.cpp      ImGui 载体纹理测试
 ├─ third_party/                     stb_image、libwebp 1.3.2 解码源码与许可
-└─ romfs/nativeNX/plugins/
-   └─ quick_start.nro               编译好的插件（游戏实际读取）
+└─ romfs/
+   ├─ nativeNX/plugins/
+   │  └─ quick_start.nro            编译好的插件（游戏实际读取）
+   └─ splash/
+      └─ mhgu_title.png             可替换的 MHGU 标题图样本
 ```
 
-仓库不包含用户图片，也没有 `romfs/splash/`；用户图片由用户自行放在安装后的对应目录。
-zip 只包含 `说明.txt` 和 NRO，不包含源码、测试、第三方库或图片。
+仓库和分发包附带一张 MHGU 标题图样本 `romfs/splash/mhgu_title.png`（640×360，
+581,886 字节）；它只是可替换、可删除的示例，不改变内嵌默认图或用户图片的回退规则。
+用户自己的图片仍由用户放进安装后的 `romfs/splash/`。zip 只包含 `说明.txt`、NRO 和
+这张标题图样本，不包含源码、测试、第三方库或用户图片。
 
 ## 兼容性与已知限制
 
@@ -394,6 +414,10 @@ cache without decoding. Five cached launches measured 0.145 / 0.139 / 0.151 / 0.
 (median 0.143 s) between `option:`/`splash entries` and `thumbnail cache hit:`; that interval
 includes reading the 4.25MB source, the full-file FNV-1a hash and reading the 921KB thumbnail.
 Activity START → auto-Continue was 5.497 / 5.154 / 5.166 / 5.274 / 5.518 s (median 5.274 s).
+The release archive also ships a replaceable sample image,
+`romfs/splash/mhgu_title.png` (640×360, 581,886 bytes): the blue MHGU title artwork also used
+as the embedded fallback. It can be kept, replaced or deleted; an existing personal image
+should not be kept alongside it because the directory enumeration order decides the winner.
 
 **v1.33 restores the complete v1.30 startup-image feature, gated by the `Skip opening movie`
 checkbox.** The checkbox is OFF by default and still saves immediately to the app-private
@@ -410,8 +434,9 @@ reuse the thumbnail without decoding.
 
 **v1.32 is retained as the reliable image-free baseline** on local branch `v1.32-reliable`
 (commit `11ccf66`), with its package backed up as `C:\gu\quickStart-v1.32-reliable.zip`
-(SHA-256 `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`). v1.28–v1.34 have
-not been pushed or released. The latest GitHub release remains v1.25.0.
+(SHA-256 `23ce961bb307d72f4379fee928b7e41600ebe8dce8859715a194ef915737e57b`). v1.34 was
+released on 2027-01-01 as tag/release `v1.34.0`, the first public release since v1.25.0;
+v1.28–v1.33 were local intermediate versions.
 
 Measured on the same tablet with the same `Skip opening movie` ON state, five force-stop/relaunch
 runs each. Activity START → auto-Continue median was **5.248 s** (average 5.310) with the
@@ -425,8 +450,12 @@ launch variation and must not all be attributed to the overlay. Earlier v1.30 me
 The v1.34 NRO is **1,114,112 bytes** (SHA-256
 `c1209cf7aa164892c37c443ebccb07fbd63536fcaac3568376400e0dcf4b8907`), module id
 `MHGU.QuickStart.v35`, imports **31** functions (10 Forge, 13 ImGui, 8 `nn::fs`), with **0**
-VFP/NEON instructions. Offline tests: **360/360**. `quickStart.zip` is **729,274 bytes**
-(SHA-256 `8747a731aeed65dc95d9ef574f6f79f7f2d5f1d37ef0ee3fa0e7ba7d85097db6`). Android MHGU 1.4.0 +
+VFP/NEON instructions. Offline tests: **360/360**. `quickStart.zip` is **1,311,863 bytes**
+(SHA-256 `bd7be16f072f1badf388059b9c7879d778143138ec0b3b0680730647a13524c5`), containing
+`说明.txt` (19,528 bytes, SHA-256
+`e3dbbb93a7950617b4bfd3b1328c7b26ccac953c863a04fc9c8e1565936dd385`), the NRO, and the
+`mhgu_title.png` sample (581,886 bytes, SHA-256
+`ba39b6c0eb15e862269db29d443f701a7dd85b1e1fa74ac5bd9ceec29be241a2`). Android MHGU 1.4.0 +
 Forge 2.0.0 is the only tested environment.
 
 The embedded game names and artwork remain the property of their respective owners; Monster
